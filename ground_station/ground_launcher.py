@@ -40,8 +40,70 @@ def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2.0 * r * math.asin(min(1.0, math.sqrt(a)))
 
 
+def _drain_mavlink_frames(buf: bytearray, force_flush: bool = False) -> list[bytes]:
+    """Extract complete MAVLink v1/v2 packets from a serial byte buffer.
+
+    Non-MAVLink leading bytes are flushed immediately. Incomplete frames wait
+    for remaining bytes unless ``force_flush`` is True (stall timeout) or the
+    buffer grows abnormally large.
+    """
+    frames: list[bytes] = []
+    while buf:
+        magic = buf[0]
+        if magic not in (0xFD, 0xFE):
+            idx_v2 = buf.find(0xFD)
+            idx_v1 = buf.find(0xFE)
+            candidates = [i for i in (idx_v2, idx_v1) if i != -1]
+            if not candidates:
+                frames.append(bytes(buf))
+                buf.clear()
+                break
+            cut = min(candidates)
+            frames.append(bytes(buf[:cut]))
+            del buf[:cut]
+            continue
+
+        if magic == 0xFD:
+            if len(buf) < 10:
+                if force_flush:
+                    frames.append(bytes(buf[:1]))
+                    del buf[:1]
+                    force_flush = False
+                    continue
+                break
+            payload_len = buf[1]
+            incompat = buf[2]
+            sig_len = 13 if (incompat & 0x01) else 0
+            frame_len = 12 + payload_len + sig_len
+        else:
+            if len(buf) < 6:
+                if force_flush:
+                    frames.append(bytes(buf[:1]))
+                    del buf[:1]
+                    force_flush = False
+                    continue
+                break
+            payload_len = buf[1]
+            frame_len = 8 + payload_len
+
+        if len(buf) < frame_len:
+            if force_flush or len(buf) > 1024:
+                frames.append(bytes(buf[:1]))
+                del buf[:1]
+                force_flush = False
+                continue
+            break
+
+        frames.append(bytes(buf[:frame_len]))
+        del buf[:frame_len]
+    return frames
+
+
 class SerialMavlinkBridge:
     """Bridges Ground ESP32 COM port <-> Mission Planner UDP & TUNNEL codec."""
+
+    UDP_MODE_PUSH = "udp_push"  # Launcher pushes to 127.0.0.1:<port> (MP uses UDP)
+    UDP_MODE_HOST = "udp_host"  # Launcher binds 0.0.0.0:<port> (MP uses UDPCI)
 
     def __init__(
         self,
@@ -49,14 +111,17 @@ class SerialMavlinkBridge:
         baud: int,
         mp_udp_port: int,
         on_event: Callable[[Dict[str, Any]], None],
+        udp_mode: str = UDP_MODE_PUSH,
     ) -> None:
         self.port = port
         self.baud = baud
         self.mp_udp_port = mp_udp_port
+        self.udp_mode = udp_mode
         self._on_event = on_event
 
         self._ser: Optional[serial.Serial] = None
         self._udp: Optional[socket.socket] = None
+        self._mp_target: Optional[Tuple[str, int]] = None
         self._tx_lock = threading.Lock()
         self._running = False
 
@@ -83,10 +148,42 @@ class SerialMavlinkBridge:
         }
 
     def start(self) -> None:
-        self._ser = serial.Serial(self.port, self.baud, timeout=0.01)
-        self._udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self._udp.bind(("127.0.0.1", 0))
-        self._udp.settimeout(0.2)
+        if self.udp_mode == self.UDP_MODE_HOST and self.mp_udp_port <= 0:
+            raise ValueError("MP UDP port must be > 0 in UDPCI Host mode")
+
+        self._ser = serial.Serial(self.port, self.baud, timeout=0.01, write_timeout=1.0)
+        try:
+            self._udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            # Prevent Windows ICMP Port Unreachable (WSAECONNRESET / 10054) from
+            # poisoning recvfrom() when Mission Planner connects after the launcher.
+            if hasattr(socket, "SIO_UDP_CONNRESET"):
+                try:
+                    self._udp.ioctl(socket.SIO_UDP_CONNRESET, False)
+                except Exception:
+                    pass
+            if self.udp_mode == self.UDP_MODE_HOST:
+                self._udp.bind(("0.0.0.0", self.mp_udp_port))
+                self._mp_target = None
+            else:
+                self._udp.bind(("127.0.0.1", 0))
+                self._mp_target = (
+                    ("127.0.0.1", self.mp_udp_port) if self.mp_udp_port > 0 else None
+                )
+            self._udp.settimeout(0.2)
+        except Exception:
+            if self._udp is not None:
+                try:
+                    self._udp.close()
+                except Exception:
+                    pass
+                self._udp = None
+            try:
+                self._ser.close()
+            except Exception:
+                pass
+            self._ser = None
+            raise
+
         self._running = True
 
         threading.Thread(target=self._serial_rx_loop, daemon=True).start()
@@ -122,39 +219,50 @@ class SerialMavlinkBridge:
     def _serial_rx_loop(self) -> None:
         assert self._ser is not None
         assert self._udp is not None
-        mp_addr = ("127.0.0.1", self.mp_udp_port)
+        rx_buf = bytearray()
+        last_rx_ts = time.monotonic()
 
         while self._running:
             try:
                 waiting = self._ser.in_waiting
                 chunk = self._ser.read(min(waiting, 4096) if waiting > 0 else 1)
+                if chunk and self._ser.in_waiting > 0:
+                    chunk += self._ser.read(min(self._ser.in_waiting, 4096))
             except Exception as exc:
                 if self._running:
                     self._on_event({"kind": "error", "text": f"Serial read error: {exc}"})
                 break
-            if not chunk:
-                continue
 
-            self._ser_rx_bytes += len(chunk)
+            now = time.monotonic()
+            if chunk:
+                self._ser_rx_bytes += len(chunk)
+                rx_buf.extend(chunk)
+                last_rx_ts = now
 
-            # Forward raw MAVLink stream to Mission Planner UDP port immediately
-            if self.mp_udp_port > 0:
+                # Offload MAVLink parsing so UI telemetry never stalls Mission Planner
+                if self._rx_parse_queue.full():
+                    try:
+                        self._rx_parse_queue.get_nowait()
+                    except queue.Empty:
+                        pass
                 try:
-                    sent = self._udp.sendto(chunk, mp_addr)
-                    self._udp_tx_bytes += sent
-                except Exception:
+                    self._rx_parse_queue.put_nowait(chunk)
+                except queue.Full:
                     pass
 
-            # Offload MAVLink parsing so UI telemetry never stalls Mission Planner
-            if self._rx_parse_queue.full():
-                try:
-                    self._rx_parse_queue.get_nowait()
-                except queue.Empty:
-                    pass
-            try:
-                self._rx_parse_queue.put_nowait(chunk)
-            except queue.Full:
-                pass
+            if rx_buf:
+                stalled = (now - last_rx_ts) >= 0.04
+                frames = _drain_mavlink_frames(rx_buf, force_flush=stalled)
+                if frames:
+                    last_rx_ts = now
+                    target = self._mp_target
+                    if target is not None:
+                        for pkt in frames:
+                            try:
+                                sent = self._udp.sendto(pkt, target)
+                                self._udp_tx_bytes += sent
+                            except OSError:
+                                pass
 
     def _mav_parse_loop(self) -> None:
         while self._running:
@@ -186,12 +294,24 @@ class SerialMavlinkBridge:
         assert self._udp is not None
         while self._running:
             try:
-                data, _ = self._udp.recvfrom(4096)
+                data, addr = self._udp.recvfrom(4096)
             except socket.timeout:
                 continue
-            except Exception:
+            except OSError as exc:
+                if not self._running:
+                    break
+                # Ignore Windows ICMP Port Unreachable resets so MP can connect anytime
+                if isinstance(exc, ConnectionResetError) or getattr(exc, "winerror", None) in (10052, 10053, 10054):
+                    continue
+                self._on_event({"kind": "error", "text": f"UDP rx error: {exc}"})
                 break
             if data:
+                if self.udp_mode == self.UDP_MODE_HOST and self._mp_target != addr:
+                    self._mp_target = addr
+                    self._on_event({
+                        "kind": "info",
+                        "text": f"Mission Planner UDPCI client connected from {addr[0]}:{addr[1]}",
+                    })
                 self._udp_rx_bytes += len(data)
                 self._write_serial(data)
 
@@ -569,10 +689,23 @@ class GroundLauncherApp:
 
         ttk.Label(conn_frame, text="MP UDP Port:").grid(row=0, column=5, padx=(10, 4), pady=6)
         self.mp_port_var = tk.StringVar(value="14550")
+        self.mp_port_var.trace_add("write", lambda *_: self._update_mp_hint())
         ttk.Entry(conn_frame, textvariable=self.mp_port_var, width=7).grid(row=0, column=6, padx=4, pady=6)
 
+        ttk.Label(conn_frame, text="MP Mode:").grid(row=0, column=7, padx=(8, 4), pady=6)
+        self.udp_mode_var = tk.StringVar(value="UDP (MP listens)")
+        self.udp_mode_combo = ttk.Combobox(
+            conn_frame,
+            textvariable=self.udp_mode_var,
+            values=["UDP (MP listens)", "UDPCI (Launcher hosts)"],
+            width=21,
+            state="readonly",
+        )
+        self.udp_mode_combo.grid(row=0, column=8, padx=4, pady=6)
+        self.udp_mode_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_mp_hint())
+
         self.connect_btn = ttk.Button(conn_frame, text="Connect", command=self._toggle_connect)
-        self.connect_btn.grid(row=0, column=7, padx=8, pady=6)
+        self.connect_btn.grid(row=0, column=9, padx=8, pady=6)
 
         # --- Link status bar ---
         link_frame = ttk.Frame(self.root)
@@ -590,11 +723,12 @@ class GroundLauncherApp:
         self.io_stats_lbl = ttk.Label(link_frame, text="MP UDP: 0/0 B", foreground="#555555")
         self.io_stats_lbl.pack(side="right", padx=(12, 0))
 
-        ttk.Label(
+        self.mp_hint_lbl = ttk.Label(
             link_frame,
-            text="Mission Planner: Connect via UDP -> 14550",
+            text="Mission Planner: UDP -> Port 14550",
             foreground="#555555",
-        ).pack(side="right")
+        )
+        self.mp_hint_lbl.pack(side="right")
 
         # --- Mission Planner Telemetry Strip ---
         tlm_frame = ttk.LabelFrame(self.root, text="Telemetry")
@@ -901,6 +1035,20 @@ class GroundLauncherApp:
         self._set_note(f"Sending START_MISSION ({script_name})...")
         self.bridge.send_command(rc.CMD_START_MISSION, args_dict=payload_args)
 
+    def _selected_udp_mode(self) -> str:
+        if self.udp_mode_var.get().startswith("UDPCI"):
+            return SerialMavlinkBridge.UDP_MODE_HOST
+        return SerialMavlinkBridge.UDP_MODE_PUSH
+
+    def _update_mp_hint(self) -> None:
+        if not hasattr(self, "mp_hint_lbl"):
+            return
+        port_txt = self.mp_port_var.get().strip() or "14550"
+        if self._selected_udp_mode() == SerialMavlinkBridge.UDP_MODE_HOST:
+            self.mp_hint_lbl.configure(text=f"Mission Planner: UDPCI -> 127.0.0.1:{port_txt}")
+        else:
+            self.mp_hint_lbl.configure(text=f"Mission Planner: UDP -> Port {port_txt}")
+
     def _toggle_connect(self) -> None:
         if self.bridge is not None:
             self.bridge.stop()
@@ -921,11 +1069,13 @@ class GroundLauncherApp:
             self._append_log("[GROUND] Invalid baud or UDP port.")
             return
 
+        udp_mode = self._selected_udp_mode()
         bridge = SerialMavlinkBridge(
             port=port,
             baud=baud,
             mp_udp_port=mp_port,
             on_event=self.events.put,
+            udp_mode=udp_mode,
         )
         try:
             bridge.start()
@@ -936,7 +1086,14 @@ class GroundLauncherApp:
         self.bridge = bridge
         self.connect_btn.configure(text="Disconnect")
         self._set_controls_enabled(True)
-        self._append_log(f"[GROUND] Connected to {port} @ {baud} (forwarding to UDP 127.0.0.1:{mp_port})")
+        if udp_mode == SerialMavlinkBridge.UDP_MODE_HOST:
+            self._append_log(
+                f"[GROUND] Connected {port} @ {baud} | Hosting UDP :{mp_port} (MP -> UDPCI 127.0.0.1:{mp_port})"
+            )
+        else:
+            self._append_log(
+                f"[GROUND] Connected {port} @ {baud} (forwarding to UDP 127.0.0.1:{mp_port})"
+            )
 
     def _send_cmd(self, cmd_id: int) -> None:
         if not self.bridge:

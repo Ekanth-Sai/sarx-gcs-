@@ -1,2 +1,0 @@
-id,latitude,longitude,confidence,detections,first_seen,last_seen,using_defaults,image_timestamp_utc,gps_timestamp_utc
-1,17.5195183,78.3665454,1.00,90,74.72,89.80,False,2026-12-10T06:03:38.101+00:00,2026-12-10T06:03:38.017+00:00
