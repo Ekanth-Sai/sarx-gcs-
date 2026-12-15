@@ -36,7 +36,7 @@ import time
 os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil
 
-TARGET_ALT_M = 5.0
+TARGET_ALT_M = 15.0
 COUNTDOWN_S = 5
 LOITER_S = 5.0
 YAW_RATE_DEG_S = 45.0
