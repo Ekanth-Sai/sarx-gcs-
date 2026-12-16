@@ -38,6 +38,8 @@ class Telemetry:
     using_defaults: bool = False        # True if any required field fell back to configured default
     altitude_source: str = "default"    # "relative_alt" or "default"
     gps_fix_type: Optional[int] = None
+    gps_satellites: Optional[int] = None
+    gps_hdop: Optional[float] = None
     gps_timestamp_utc: Optional[str] = None
     attitude_timestamp_utc: Optional[str] = None
 
