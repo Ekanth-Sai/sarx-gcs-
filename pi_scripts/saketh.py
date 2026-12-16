@@ -77,6 +77,7 @@ class Telemetry:
     last_takeoff_ack_result: Optional[int] = None
     gps_seen: bool = False
     global_pos_seen: bool = False
+    rx_count: int = 0
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
 
@@ -205,19 +206,23 @@ class MavClient:
         self._target_sys = 1
         self._target_comp = 1
         self._gps1_seen = False
+        self._mav_lock = threading.Lock()
+        self._pump_thread: Optional[threading.Thread] = None
+        self._last_pump_err_log = 0.0
 
     def set_message_interval(self, msg_id: int, rate_hz: float) -> None:
         """Request a specific MAVLink message at rate_hz (0 to disable)."""
         interval_us = int(1e6 / rate_hz) if rate_hz > 0 else -1
-        self.master.mav.command_long_send(
-            self._target_sys,
-            self._target_comp,
-            mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
-            0,
-            msg_id,
-            interval_us,
-            0, 0, 0, 0, 0,
-        )
+        with self._mav_lock:
+            self.master.mav.command_long_send(
+                self._target_sys,
+                self._target_comp,
+                mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
+                0,
+                msg_id,
+                interval_us,
+                0, 0, 0, 0, 0,
+            )
 
     def request_streams(self) -> None:
         """Request GPS, global position, and battery streams from ArduPilot."""
@@ -226,20 +231,21 @@ class MavClient:
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_INT, 5.0)
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_SYS_STATUS, 2.0)
         # Fallback for links/firmware relying on legacy stream rate requests
-        self.master.mav.request_data_stream_send(
-            self._target_sys,
-            self._target_comp,
-            mavutil.mavlink.MAV_DATA_STREAM_EXTENDED_STATUS,
-            2,
-            1,
-        )
-        self.master.mav.request_data_stream_send(
-            self._target_sys,
-            self._target_comp,
-            mavutil.mavlink.MAV_DATA_STREAM_POSITION,
-            5,
-            1,
-        )
+        with self._mav_lock:
+            self.master.mav.request_data_stream_send(
+                self._target_sys,
+                self._target_comp,
+                mavutil.mavlink.MAV_DATA_STREAM_EXTENDED_STATUS,
+                2,
+                1,
+            )
+            self.master.mav.request_data_stream_send(
+                self._target_sys,
+                self._target_comp,
+                mavutil.mavlink.MAV_DATA_STREAM_POSITION,
+                5,
+                1,
+            )
 
     def wait_heartbeat(self, timeout: float = 30.0) -> bool:
         print(f"[mav] Waiting for flight controller heartbeat on {self.conn_str} ...")
@@ -251,152 +257,192 @@ class MavClient:
             if getattr(hb, "type", None) != mavutil.mavlink.MAV_TYPE_GCS:
                 self._target_sys = hb.get_srcSystem() or 1
                 self._target_comp = hb.get_srcComponent() or 1
+                self.master.target_system = self._target_sys
+                self.master.target_component = self._target_comp
                 with self.tlm._lock:
                     self.tlm.connected = True
+                    self.tlm.armed = bool(
+                        hb.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
+                    )
+                    self.tlm.mode = mavutil.mode_string_v10(hb)
                     self.tlm.last_heartbeat = time.time()
-                print(f"[mav] Connected (sys={self._target_sys}, comp={self._target_comp})")
+                    self.tlm.rx_count += 1
+                print(
+                    f"[mav] Connected (sys={self._target_sys}, comp={self._target_comp}, "
+                    f"mode={self.tlm.mode}, armed={self.tlm.armed})"
+                )
                 self.request_streams()
                 return True
         return False
 
     def start(self) -> None:
-        threading.Thread(target=self._pump, daemon=True).start()
+        self._pump_thread = threading.Thread(target=self._pump, daemon=True)
+        self._pump_thread.start()
 
     def stop(self) -> None:
         self._running = False
-        try:
-            self.master.close()
-        except Exception:
-            pass
+        if self._pump_thread and self._pump_thread.is_alive():
+            self._pump_thread.join(timeout=1.0)
+        with self._mav_lock:
+            try:
+                self.master.close()
+            except Exception:
+                pass
 
     def _pump(self) -> None:
         while self._running:
+            drained = 0
             try:
-                msg = self.master.recv_match(blocking=True, timeout=0.5)
-            except Exception:
-                continue
-            if msg is None or msg.get_type() == "BAD_DATA":
-                continue
-            src_sys = msg.get_srcSystem()
-            src_comp = msg.get_srcComponent()
-            is_vehicle = (
-                src_sys == self._target_sys
-                and (src_comp == self._target_comp or src_comp == 1)
-                and getattr(msg, "type", None) != mavutil.mavlink.MAV_TYPE_GCS
-            )
-            if not is_vehicle:
-                continue
-
-            t = msg.get_type()
-            if t == "STATUSTEXT":
-                raw = msg.text
-                text = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
-                print(f"[fc] {text.rstrip(chr(0))}")
-                continue
-
-            with self.tlm._lock:
-                if t == "HEARTBEAT":
-                    self.tlm.armed = bool(
-                        msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
+                while self._running and drained < 64:
+                    with self._mav_lock:
+                        msg = self.master.recv_match(blocking=False)
+                    if msg is None:
+                        break
+                    drained += 1
+                    if msg.get_type() == "BAD_DATA":
+                        continue
+                    src_sys = msg.get_srcSystem()
+                    src_comp = msg.get_srcComponent()
+                    is_vehicle = (
+                        src_sys == self._target_sys
+                        and (src_comp == self._target_comp or src_comp == 1)
+                        and getattr(msg, "type", None) != mavutil.mavlink.MAV_TYPE_GCS
                     )
-                    self.tlm.mode = mavutil.mode_string_v10(msg)
-                    self.tlm.last_heartbeat = time.time()
-                elif t == "GLOBAL_POSITION_INT":
-                    self.tlm.global_pos_seen = True
-                    self.tlm.lat = msg.lat / 1e7
-                    self.tlm.lon = msg.lon / 1e7
-                    self.tlm.rel_alt = msg.relative_alt / 1000.0
-                elif t in ("GPS_RAW_INT", "GPS2_RAW"):
-                    if t == "GPS_RAW_INT":
-                        self._gps1_seen = True
-                    if t == "GPS_RAW_INT" or not self._gps1_seen or self.tlm.fix_type < 3:
-                        self.tlm.gps_seen = True
-                        self.tlm.fix_type = msg.fix_type
-                        self.tlm.satellites = (
-                            msg.satellites_visible if msg.satellites_visible != 255 else 0
+                    if not is_vehicle:
+                        continue
+
+                    t = msg.get_type()
+                    if t == "STATUSTEXT":
+                        raw = msg.text
+                        text = (
+                            raw.decode("utf-8", errors="replace")
+                            if isinstance(raw, bytes)
+                            else str(raw)
                         )
-                        self.tlm.hdop = msg.eph / 100.0 if msg.eph != 65535 else 99.9
-                elif t == "SYS_STATUS":
-                    self.tlm.voltage_v = (
-                        msg.voltage_battery / 1000.0 if msg.voltage_battery != 65535 else 0.0
-                    )
-                    self.tlm.battery_remaining = msg.battery_remaining
-                elif t == "COMMAND_ACK":
-                    if msg.command == mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
-                        self.tlm.last_arm_ack_result = msg.result
-                    elif msg.command == mavutil.mavlink.MAV_CMD_NAV_TAKEOFF:
-                        self.tlm.last_takeoff_ack_result = msg.result
+                        print(f"[fc] {text.rstrip(chr(0))}")
+                        continue
+
+                    with self.tlm._lock:
+                        self.tlm.rx_count += 1
+                        if t == "HEARTBEAT":
+                            self.tlm.armed = bool(
+                                msg.base_mode & mavutil.mavlink.MAV_MODE_FLAG_SAFETY_ARMED
+                            )
+                            self.tlm.mode = mavutil.mode_string_v10(msg)
+                            self.tlm.last_heartbeat = time.time()
+                        elif t == "GLOBAL_POSITION_INT":
+                            self.tlm.global_pos_seen = True
+                            self.tlm.lat = msg.lat / 1e7
+                            self.tlm.lon = msg.lon / 1e7
+                            self.tlm.rel_alt = msg.relative_alt / 1000.0
+                        elif t in ("GPS_RAW_INT", "GPS2_RAW"):
+                            if t == "GPS_RAW_INT":
+                                self._gps1_seen = True
+                            if t == "GPS_RAW_INT" or not self._gps1_seen or self.tlm.fix_type < 3:
+                                self.tlm.gps_seen = True
+                                self.tlm.fix_type = msg.fix_type
+                                self.tlm.satellites = (
+                                    msg.satellites_visible if msg.satellites_visible != 255 else 0
+                                )
+                                self.tlm.hdop = msg.eph / 100.0 if msg.eph != 65535 else 99.9
+                        elif t == "SYS_STATUS":
+                            self.tlm.voltage_v = (
+                                msg.voltage_battery / 1000.0 if msg.voltage_battery != 65535 else 0.0
+                            )
+                            self.tlm.battery_remaining = msg.battery_remaining
+                        elif t == "COMMAND_ACK":
+                            if msg.command == mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM:
+                                self.tlm.last_arm_ack_result = msg.result
+                            elif msg.command == mavutil.mavlink.MAV_CMD_NAV_TAKEOFF:
+                                self.tlm.last_takeoff_ack_result = msg.result
+            except Exception as exc:
+                if self._running:
+                    now = time.time()
+                    if now - self._last_pump_err_log >= 2.0:
+                        self._last_pump_err_log = now
+                        print(f"[mav-err] Telemetry pump error: {type(exc).__name__}: {exc}")
+                time.sleep(0.05)
+                continue
+
+            if drained == 0:
+                time.sleep(0.01)
 
     def snapshot(self) -> Telemetry:
         with self.tlm._lock:
             return Telemetry(**{k: v for k, v in self.tlm.__dict__.items() if k != "_lock"})
 
     def set_mode(self, mode_name: str) -> None:
-        mode_id = self.master.mode_mapping()[mode_name]
-        self.master.mav.set_mode_send(
-            self._target_sys, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, mode_id
-        )
+        with self._mav_lock:
+            mode_id = self.master.mode_mapping()[mode_name]
+            self.master.mav.set_mode_send(
+                self._target_sys, mavutil.mavlink.MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, mode_id
+            )
 
     def arm(self) -> None:
         with self.tlm._lock:
             self.tlm.last_arm_ack_result = None
-        self.master.mav.command_long_send(
-            self._target_sys,
-            self._target_comp,
-            mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
-            0,
-            1, 0, 0, 0, 0, 0, 0,
-        )
+        with self._mav_lock:
+            self.master.mav.command_long_send(
+                self._target_sys,
+                self._target_comp,
+                mavutil.mavlink.MAV_CMD_COMPONENT_ARM_DISARM,
+                0,
+                1, 0, 0, 0, 0, 0, 0,
+            )
 
     def takeoff(self, alt_m: float) -> None:
         with self.tlm._lock:
             self.tlm.last_takeoff_ack_result = None
-        self.master.mav.command_long_send(
-            self._target_sys,
-            self._target_comp,
-            mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
-            0,
-            0, 0, 0, 0, 0, 0, alt_m,
-        )
+        with self._mav_lock:
+            self.master.mav.command_long_send(
+                self._target_sys,
+                self._target_comp,
+                mavutil.mavlink.MAV_CMD_NAV_TAKEOFF,
+                0,
+                0, 0, 0, 0, 0, 0, alt_m,
+            )
 
     def goto(self, lat: float, lon: float, alt_m: float) -> None:
         """Stream one GUIDED position target (position-only type_mask)."""
-        self.master.mav.set_position_target_global_int_send(
-            0,
-            self._target_sys,
-            self._target_comp,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-            0b0000110111111000,
-            int(lat * 1e7),
-            int(lon * 1e7),
-            alt_m,
-            0, 0, 0, 0, 0, 0, 0, 0,
-        )
+        with self._mav_lock:
+            self.master.mav.set_position_target_global_int_send(
+                0,
+                self._target_sys,
+                self._target_comp,
+                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+                0b0000110111111000,
+                int(lat * 1e7),
+                int(lon * 1e7),
+                alt_m,
+                0, 0, 0, 0, 0, 0, 0, 0,
+            )
 
     def goto_yaw_rate(
         self, lat: float, lon: float, alt_m: float, yaw_rate_deg_s: float = 45.0
     ) -> None:
         """Hold position at (lat, lon, alt_m) while rotating at yaw_rate_deg_s."""
-        self.master.mav.set_position_target_global_int_send(
-            0,
-            self._target_sys,
-            self._target_comp,
-            mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
-            0b0000010111111000,
-            int(lat * 1e7),
-            int(lon * 1e7),
-            alt_m,
-            0, 0, 0, 0, 0, 0, 0, math.radians(yaw_rate_deg_s),
-        )
+        with self._mav_lock:
+            self.master.mav.set_position_target_global_int_send(
+                0,
+                self._target_sys,
+                self._target_comp,
+                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+                0b0000010111111000,
+                int(lat * 1e7),
+                int(lon * 1e7),
+                alt_m,
+                0, 0, 0, 0, 0, 0, 0, math.radians(yaw_rate_deg_s),
+            )
 
     def land(self) -> None:
-        self.master.mav.command_long_send(
-            self._target_sys,
-            self._target_comp,
-            mavutil.mavlink.MAV_CMD_NAV_LAND,
-            0,
-            0, 0, 0, 0, 0, 0, 0,
-        )
+        with self._mav_lock:
+            self.master.mav.command_long_send(
+                self._target_sys,
+                self._target_comp,
+                mavutil.mavlink.MAV_CMD_NAV_LAND,
+                0,
+                0, 0, 0, 0, 0, 0, 0,
+            )
         try:
             self.set_mode("LAND")
         except Exception:
@@ -525,7 +571,7 @@ def run_mission(args: argparse.Namespace) -> int:
                 f"[prearm] Waiting GPS: fix={tlm.fix_type}, sats={tlm.satellites}/{args.min_sats}, "
                 f"hdop={tlm.hdop:.2f}/{args.max_hdop:.2f} "
                 f"(gps_msg={tlm.gps_seen}, global_pos={tlm.global_pos_seen}, "
-                f"latlon_ok={tlm.lat != 0.0 and tlm.lon != 0.0})"
+                f"latlon_ok={tlm.lat != 0.0 and tlm.lon != 0.0}, rx={tlm.rx_count})"
             )
             time.sleep(1.0)
 
