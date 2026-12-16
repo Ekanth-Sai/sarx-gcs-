@@ -30,4 +30,5 @@ output/
 *.log
 *.tmp
 geotag_vid_detection/output/
+ground_station/snapshots/
 .DS_Store

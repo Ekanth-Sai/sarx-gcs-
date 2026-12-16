@@ -74,6 +74,10 @@ Tkinter Ground Station GUI (`GroundLauncherApp`) + `SerialMavlinkBridge`:
   - Left: **Vision Detection Output (`pi_scout_runner.py`)**
   - Right: **Person-Detect Mission Output (`saketh.py`)**
 - **Messages Panel:** Parses Pixhawk `STATUSTEXT` messages and displays them newest-first in Mission Planner format (`DD-MM-YYYY HH:MM:SS : <message>`).
+- **Live Video Telemetry Panel (5.8 GHz FPV / USB Capture):**
+  - Captures analog 5.8 GHz FPV video on the laptop via a **USB UVC 5.8 GHz Receiver** (e.g., Skydroid/ROTG01/ROTG02) or an **analog 5.8 GHz VRX + USB AV-to-USB capture card (EasyCap)** using OpenCV (`CAP_DSHOW` on Windows) + Pillow.
+  - Provides **Scan**, **Source**, **Backend**, **Resolution** (`Auto`, `640x480 NTSC`, `720x480 NTSC`, `720x576 PAL`, `1280x720`), **Start/Stop Video**, **Pop Out**, **Snapshot**, and an optional **Telemetry HUD** overlay (`ALT`, `GS`, `YAW`, `DIST`).
+  - To display `pi_scout_runner.py`'s annotated detection window on the Pi's composite VTX output instead of headless mode, enable `--gui` in **Edit Flags...** (`pi_cmd_bridge.py` automatically supplies `DISPLAY=:0` / Wayland runtime vars when launched via `systemd`).
 
 ### 4. `pi_scripts/config/pi-cmd-bridge.service` (Created)
 Systemd service template to autostart `pi_cmd_bridge.py` on the Pi after `mavlink-router.service`.
@@ -98,10 +102,15 @@ Systemd service template to autostart `pi_cmd_bridge.py` on the Pi after `mavlin
    ```
 
 ### Ground Station (Windows)
-1. Launch the UI:
+1. Install Ground Station dependencies (including `opencv-python` and `pillow` for live video preview):
+   ```powershell
+   .venv\Scripts\pip.exe install -r ground_station\requirements.txt
+   ```
+2. Launch the UI:
    ```powershell
    .venv\Scripts\python.exe ground_station\ground_launcher.py
    ```
-2. Select the Ground ESP32 **COM Port** (`115200` baud) and click **Connect**.
-3. In **Mission Planner**, connect via **UDP** on port **14550**.
-4. Once `Pi Bridge (192): Online` turns green, use **Start Vision** and **Start Mission**.
+3. Select the Ground ESP32 **COM Port** (`115200` baud) and click **Connect**.
+4. In **Mission Planner**, connect via **UDP** on port **14550**.
+5. Once `Pi Bridge (192): Online` turns green, use **Start Vision** and **Start Mission** (check `--gui` in Vision **Edit Flags...** if you want `pi_scout_runner.py` to output annotated video to the Pi's composite VTX).
+6. Plug in your **5.8 GHz USB FPV Receiver** (or **5.8 GHz VRX + USB AV Capture Card**), click **Scan** in the **Live Video Telemetry** panel, select the USB receiver index (usually `1` if the laptop has a built-in webcam at `0`), and click **Start Video**.

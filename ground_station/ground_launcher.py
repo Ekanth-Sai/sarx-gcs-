@@ -20,11 +20,22 @@ import time
 import tkinter as tk
 import zlib
 from tkinter import filedialog, scrolledtext, ttk
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple, Union
 
 import serial
 import serial.tools.list_ports
 from pymavlink.dialects.v20 import ardupilotmega as mavlink2
+
+try:
+    import cv2  # type: ignore
+except ImportError:
+    cv2 = None  # type: ignore
+
+try:
+    from PIL import Image, ImageTk  # type: ignore
+except ImportError:
+    Image = None  # type: ignore
+    ImageTk = None  # type: ignore
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "common"))
 import remote_cmd_codec as rc  # noqa: E402
@@ -643,17 +654,173 @@ class FlagEditorDialog(tk.Toplevel):
         self.destroy()
 
 
+def _video_deps_available() -> bool:
+    return cv2 is not None and Image is not None and ImageTk is not None
+
+
+def _parse_video_source(raw: str) -> Union[int, str]:
+    text = raw.strip()
+    if not text:
+        return 0
+    # Accept formatted scan entries such as "1 (720x480)"
+    first_token = text.split()[0]
+    if first_token.isdigit() and (len(text) == len(first_token) or text[len(first_token)] == " "):
+        return int(first_token)
+    if text.isdigit():
+        return int(text)
+    return text
+
+
+def _open_cv_capture(source: Union[int, str], backend: str) -> Any:
+    assert cv2 is not None
+    if isinstance(source, int) and sys.platform == "win32" and backend == "dshow":
+        return cv2.VideoCapture(source, cv2.CAP_DSHOW)
+    return cv2.VideoCapture(source)
+
+
+class VideoCaptureWorker:
+    """Zero-lag background reader for USB FPV receivers (UVC/DirectShow) or streams."""
+
+    def __init__(
+        self,
+        source: Union[int, str],
+        backend: str = "dshow",
+        width: int = 0,
+        height: int = 0,
+    ) -> None:
+        self.source = source
+        self.backend = backend
+        self.req_width = width
+        self.req_height = height
+
+        self._lock = threading.Lock()
+        self._running = False
+        self._thread: Optional[threading.Thread] = None
+        self._latest_bgr: Any = None
+        self._frame_seq = 0
+        self._fps = 0.0
+        self._res = (0, 0)
+        self._status = "Opening video source..."
+        self._status_color = "#9a6700"
+
+    def start(self) -> None:
+        if not _video_deps_available():
+            raise RuntimeError("opencv-python and pillow are required for video preview")
+        self._running = True
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=1.5)
+        self._thread = None
+
+    def get_snapshot(self, last_seq: int) -> Tuple[int, Any, float, Tuple[int, int], str, str]:
+        with self._lock:
+            frame = None
+            if self._frame_seq != last_seq and self._latest_bgr is not None:
+                frame = self._latest_bgr.copy()
+            return (
+                self._frame_seq,
+                frame,
+                self._fps,
+                self._res,
+                self._status,
+                self._status_color,
+            )
+
+    def get_latest_bgr(self) -> Any:
+        with self._lock:
+            return None if self._latest_bgr is None else self._latest_bgr.copy()
+
+    def _set_status(self, text: str, color: str) -> None:
+        with self._lock:
+            self._status = text
+            self._status_color = color
+
+    def _run(self) -> None:
+        assert cv2 is not None
+        cap = None
+        try:
+            cap = _open_cv_capture(self.source, self.backend)
+            if not cap or not cap.isOpened():
+                self._set_status(f"Cannot open source {self.source!r}", "#cf222e")
+                return
+
+            try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:
+                pass
+            if self.req_width > 0 and self.req_height > 0:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(self.req_width))
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self.req_height))
+
+            self._set_status("Waiting for video signal...", "#9a6700")
+            fail_count = 0
+            fps_t0 = time.monotonic()
+            fps_frames = 0
+            fps_est = 0.0
+
+            while self._running:
+                ok, frame = cap.read()
+                if not ok or frame is None or frame.size == 0:
+                    fail_count += 1
+                    if fail_count >= 25:
+                        self._set_status("No signal (check VTX / USB receiver)", "#9a6700")
+                    time.sleep(0.03)
+                    continue
+
+                fail_count = 0
+                fps_frames += 1
+                now = time.monotonic()
+                dt = now - fps_t0
+                if dt >= 1.0:
+                    fps_est = fps_frames / dt
+                    fps_frames = 0
+                    fps_t0 = now
+
+                h, w = frame.shape[:2]
+                with self._lock:
+                    self._latest_bgr = frame
+                    self._frame_seq += 1
+                    self._res = (w, h)
+                    if fps_est > 0.0:
+                        self._fps = fps_est
+                    fps_txt = f"{self._fps:.1f} fps" if self._fps > 0 else "receiving"
+                    self._status = f"LIVE {w}x{h} @ {fps_txt}"
+                    self._status_color = "#1a7f37"
+        except Exception as exc:
+            self._set_status(f"Video error: {exc}", "#cf222e")
+        finally:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+            if not self._running:
+                self._set_status("Stopped", "#555555")
+
+
 class GroundLauncherApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("SARX Drone — Ground Station Launcher")
-        self.root.geometry("1160x820")
-        self.root.minsize(940, 680)
+        self.root.geometry("1340x860")
+        self.root.minsize(1020, 720)
 
         self.bridge: Optional[SerialMavlinkBridge] = None
         self.events: "queue.Queue[Dict[str, Any]]" = queue.Queue()
         self._last_pi_hb = 0.0
         self._last_fc_hb = 0.0
+        self._latest_tlm: Dict[str, Optional[float]] = {}
+
+        self._video_worker: Optional[VideoCaptureWorker] = None
+        self._video_last_seq = 0
+        self._video_photo: Any = None
+        self._video_popout: Optional[tk.Toplevel] = None
+        self._video_popout_label: Optional[tk.Label] = None
+        self._scanning_cams = False
 
         # Active flag dicts: only keys present here are emitted (unset flags are omitted)
         self._scout_flags: Dict[str, Any] = {
@@ -667,6 +834,7 @@ class GroundLauncherApp:
         self._refresh_ports()
         self._update_cmd_previews()
         self.root.after(100, self._poll_events)
+        self.root.after(150, self._poll_video)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build_ui(self) -> None:
@@ -856,9 +1024,18 @@ class GroundLauncherApp:
         )
         self.stop_mission_btn.pack(side="left", expand=True, fill="x", padx=(4, 0))
 
+        # --- Main body: Logs + Messages (left) | Live Video Preview (right) ---
+        main_pane = ttk.PanedWindow(self.root, orient="horizontal")
+        main_pane.pack(fill="both", expand=True, **pad)
+
+        left_pane = ttk.Frame(main_pane)
+        right_pane = ttk.Frame(main_pane)
+        main_pane.add(left_pane, weight=3)
+        main_pane.add(right_pane, weight=2)
+
         # --- Two separate terminal outputs (side by side) ---
-        terms_frame = ttk.Frame(self.root)
-        terms_frame.pack(fill="both", expand=True, **pad)
+        terms_frame = ttk.Frame(left_pane)
+        terms_frame.pack(fill="both", expand=True, pady=(0, 4))
         terms_frame.columnconfigure(0, weight=1)
         terms_frame.columnconfigure(1, weight=1)
         terms_frame.rowconfigure(0, weight=1)
@@ -894,10 +1071,10 @@ class GroundLauncherApp:
         ).pack(side="right", padx=(0, 6))
 
         # --- Mission Planner Messages panel (STATUSTEXT) ---
-        msg_frame = ttk.LabelFrame(self.root, text="Messages (Pixhawk STATUSTEXT)")
-        msg_frame.pack(fill="both", expand=False, **pad)
+        msg_frame = ttk.LabelFrame(left_pane, text="Messages (Pixhawk STATUSTEXT)")
+        msg_frame.pack(fill="both", expand=False, pady=(4, 0))
         self.msg_text = scrolledtext.ScrolledText(
-            msg_frame, wrap="word", font=("Consolas", 9), height=7,
+            msg_frame, wrap="word", font=("Consolas", 9), height=6,
             state="disabled", bg="#161b22", fg="#f0f6fc",
         )
         self.msg_text.pack(fill="both", expand=True, padx=6, pady=(6, 4))
@@ -905,6 +1082,90 @@ class GroundLauncherApp:
             msg_frame, text="Clear Messages",
             command=lambda: self._clear_widget(self.msg_text),
         ).pack(anchor="e", padx=6, pady=(0, 4))
+
+        # --- Live Video Preview panel (5.8 GHz FPV / USB Capture) ---
+        video_frame = ttk.LabelFrame(right_pane, text="Live Video Telemetry (5.8 GHz FPV / USB Capture)")
+        video_frame.pack(fill="both", expand=True, padx=(6, 0))
+
+        v_row1 = ttk.Frame(video_frame)
+        v_row1.pack(fill="x", padx=6, pady=(6, 2))
+        ttk.Label(v_row1, text="Source:").pack(side="left")
+        self.video_src_var = tk.StringVar(value="1" if sys.platform == "win32" else "0")
+        self.video_src_combo = ttk.Combobox(
+            v_row1, textvariable=self.video_src_var, values=["0", "1", "2"], width=15
+        )
+        self.video_src_combo.pack(side="left", padx=(4, 4))
+        self.scan_cam_btn = ttk.Button(v_row1, text="Scan", width=6, command=self._scan_video_sources)
+        self.scan_cam_btn.pack(side="left", padx=(0, 6))
+
+        ttk.Label(v_row1, text="Backend:").pack(side="left")
+        self.video_backend_var = tk.StringVar(
+            value="DirectShow (USB)" if sys.platform == "win32" else "Auto"
+        )
+        self.video_backend_combo = ttk.Combobox(
+            v_row1,
+            textvariable=self.video_backend_var,
+            values=["DirectShow (USB)", "Auto"] if sys.platform == "win32" else ["Auto"],
+            width=16,
+            state="readonly",
+        )
+        self.video_backend_combo.pack(side="left", padx=(4, 6))
+
+        ttk.Label(v_row1, text="Res:").pack(side="left")
+        self.video_res_var = tk.StringVar(value="Auto")
+        self.video_res_combo = ttk.Combobox(
+            v_row1,
+            textvariable=self.video_res_var,
+            values=["Auto", "640x480 (NTSC)", "720x480 (NTSC)", "720x576 (PAL)", "1280x720"],
+            width=15,
+            state="readonly",
+        )
+        self.video_res_combo.pack(side="left", padx=(4, 0))
+
+        v_row2 = ttk.Frame(video_frame)
+        v_row2.pack(fill="x", padx=6, pady=(2, 4))
+        self.video_start_btn = ttk.Button(v_row2, text="Start Video", command=self._start_video)
+        self.video_start_btn.pack(side="left", padx=(0, 4))
+        self.video_stop_btn = ttk.Button(
+            v_row2, text="Stop Video", command=self._stop_video, state="disabled"
+        )
+        self.video_stop_btn.pack(side="left", padx=(0, 4))
+        self.video_popout_btn = ttk.Button(v_row2, text="Pop Out", command=self._toggle_video_popout)
+        self.video_popout_btn.pack(side="left", padx=(0, 4))
+        self.video_snap_btn = ttk.Button(
+            v_row2, text="Snapshot", command=self._save_video_snapshot, state="disabled"
+        )
+        self.video_snap_btn.pack(side="left", padx=(0, 6))
+        self.video_hud_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(v_row2, text="HUD", variable=self.video_hud_var).pack(side="left")
+        self.video_status_lbl = ttk.Label(v_row2, text="Stopped", foreground="#555555")
+        self.video_status_lbl.pack(side="right")
+
+        self.video_stage = tk.Frame(video_frame, bg="#0d1117", bd=1, relief="sunken")
+        self.video_stage.pack(fill="both", expand=True, padx=6, pady=(0, 6))
+        self.video_stage.pack_propagate(False)
+
+        deps_ok = _video_deps_available()
+        placeholder = (
+            "Select USB FPV Receiver source (usually 1 on laptops) and click Start Video"
+            if deps_ok
+            else "Missing video packages: install opencv-python and pillow\n"
+                 "Run: pip install opencv-python pillow"
+        )
+        self.video_label = tk.Label(
+            self.video_stage,
+            text=placeholder,
+            bg="#0d1117",
+            fg="#8b949e" if deps_ok else "#f85149",
+            font=("Segoe UI", 10),
+            justify="center",
+            wraplength=420,
+        )
+        self.video_label.pack(fill="both", expand=True)
+        if not deps_ok:
+            self.video_start_btn.configure(state="disabled")
+            self.scan_cam_btn.configure(state="disabled")
+            self.video_popout_btn.configure(state="disabled")
 
         self._set_controls_enabled(False)
 
@@ -1138,6 +1399,7 @@ class GroundLauncherApp:
                 self._last_fc_hb = ev["ts"]
             elif kind == "tlm":
                 tlm = ev["data"]
+                self._latest_tlm = dict(tlm)
                 for key, fmt in (
                     ("alt", "{:.1f}"),
                     ("groundspeed", "{:.1f}"),
@@ -1191,6 +1453,19 @@ class GroundLauncherApp:
                     self._set_note(f"[KML OK] {ev['note']}")
                 else:
                     self._set_note(f"[KML ERR] {ev['note']}")
+            elif kind == "video_scan":
+                self._scanning_cams = False
+                self.scan_cam_btn.configure(state="normal")
+                found = ev.get("sources", [])
+                if found:
+                    self.video_src_combo["values"] = found
+                    if self.video_src_var.get().strip() not in found:
+                        self.video_src_var.set(found[-1] if len(found) > 1 else found[0])
+                    self.video_status_lbl.configure(
+                        text=f"Found {len(found)} camera(s)", foreground="#1a7f37"
+                    )
+                else:
+                    self.video_status_lbl.configure(text="No USB cameras found", foreground="#cf222e")
             elif kind in ("error", "info"):
                 self._set_note(ev["text"])
 
@@ -1212,7 +1487,174 @@ class GroundLauncherApp:
 
         self.root.after(100, self._poll_events)
 
+    def _scan_video_sources(self) -> None:
+        if not _video_deps_available() or self._scanning_cams:
+            return
+        self._scanning_cams = True
+        self.scan_cam_btn.configure(state="disabled")
+        self.video_status_lbl.configure(text="Scanning cameras...", foreground="#9a6700")
+        backend = "dshow" if self.video_backend_var.get().startswith("DirectShow") else "auto"
+
+        def _worker() -> None:
+            assert cv2 is not None
+            found: list[str] = []
+            for idx in range(6):
+                cap = None
+                try:
+                    cap = _open_cv_capture(idx, backend)
+                    if cap and cap.isOpened():
+                        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+                        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+                        found.append(f"{idx} ({w}x{h})" if (w > 0 and h > 0) else str(idx))
+                except Exception:
+                    pass
+                finally:
+                    if cap is not None:
+                        try:
+                            cap.release()
+                        except Exception:
+                            pass
+            self.events.put({"kind": "video_scan", "sources": found})
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    @staticmethod
+    def _parse_video_res(label: str) -> Tuple[int, int]:
+        token = label.strip().split()[0]
+        if "x" in token:
+            w_s, h_s = token.split("x", 1)
+            try:
+                return int(w_s), int(h_s)
+            except ValueError:
+                return 0, 0
+        return 0, 0
+
+    def _start_video(self) -> None:
+        if not _video_deps_available():
+            return
+        self._stop_video()
+        source = _parse_video_source(self.video_src_var.get())
+        backend = "dshow" if self.video_backend_var.get().startswith("DirectShow") else "auto"
+        req_w, req_h = self._parse_video_res(self.video_res_var.get())
+        worker = VideoCaptureWorker(source=source, backend=backend, width=req_w, height=req_h)
+        worker.start()
+        self._video_worker = worker
+        self._video_last_seq = 0
+        self.video_start_btn.configure(state="disabled")
+        self.video_stop_btn.configure(state="normal")
+        self.video_snap_btn.configure(state="normal")
+        self.video_label.configure(text=f"Connecting to {source}...", fg="#8b949e")
+
+    def _stop_video(self) -> None:
+        if self._video_worker is not None:
+            self._video_worker.stop()
+            self._video_worker = None
+        self._video_photo = None
+        self.video_label.configure(
+            image="",
+            text="Video stopped. Select USB FPV Receiver source and click Start Video",
+            fg="#8b949e",
+        )
+        if self._video_popout_label is not None:
+            self._video_popout_label.configure(image="", text="Video stopped")
+        if _video_deps_available():
+            self.video_start_btn.configure(state="normal")
+        self.video_stop_btn.configure(state="disabled")
+        self.video_snap_btn.configure(state="disabled")
+        self.video_status_lbl.configure(text="Stopped", foreground="#555555")
+
+    def _toggle_video_popout(self) -> None:
+        if self._video_popout is not None and self._video_popout.winfo_exists():
+            self._close_video_popout()
+            return
+        win = tk.Toplevel(self.root)
+        win.title("SARX Live FPV Video")
+        win.geometry("960x600")
+        win.configure(bg="#0d1117")
+        lbl = tk.Label(win, bg="#0d1117", fg="#8b949e", text="Waiting for video...", font=("Segoe UI", 11))
+        lbl.pack(fill="both", expand=True)
+        win.protocol("WM_DELETE_WINDOW", self._close_video_popout)
+        self._video_popout = win
+        self._video_popout_label = lbl
+        self.video_popout_btn.configure(text="Dock Video")
+        self.video_label.configure(image="", text="Video popped out in separate window", fg="#8b949e")
+        self._video_last_seq = -1  # Force immediate redraw into pop-out
+
+    def _close_video_popout(self) -> None:
+        if self._video_popout is not None:
+            try:
+                self._video_popout.destroy()
+            except Exception:
+                pass
+        self._video_popout = None
+        self._video_popout_label = None
+        self.video_popout_btn.configure(text="Pop Out")
+        self._video_last_seq = -1
+
+    def _save_video_snapshot(self) -> None:
+        if self._video_worker is None or cv2 is None:
+            return
+        frame = self._video_worker.get_latest_bgr()
+        if frame is None:
+            self._set_note("[Video] No frame available yet for snapshot.")
+            return
+        snap_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "snapshots")
+        os.makedirs(snap_dir, exist_ok=True)
+        fname = time.strftime("fpv_%Y-%m-%d_%H-%M-%S.png")
+        out_path = os.path.join(snap_dir, fname)
+        if cv2.imwrite(out_path, frame):
+            self._set_note(f"[Video] Saved snapshot -> {out_path}")
+        else:
+            self._set_note("[Video] Failed to save snapshot.")
+
+    def _draw_telemetry_hud(self, frame: Any) -> None:
+        assert cv2 is not None
+        h, w = frame.shape[:2]
+        tlm = self._latest_tlm
+        alt = "--" if tlm.get("alt") is None else f"{tlm['alt']:.1f}m"
+        gs = "--" if tlm.get("groundspeed") is None else f"{tlm['groundspeed']:.1f}m/s"
+        yaw = "--" if tlm.get("yaw") is None else f"{tlm['yaw']:.0f}deg"
+        dist = "--" if tlm.get("dist_mav") is None else f"{tlm['dist_mav']:.0f}m"
+        hud = f"ALT {alt} | GS {gs} | YAW {yaw} | DIST {dist}"
+        cv2.rectangle(frame, (0, 0), (w, 26), (16, 20, 26), -1)
+        cv2.putText(frame, hud, (8, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.52, (80, 235, 255), 1, cv2.LINE_AA)
+
+    def _poll_video(self) -> None:
+        if self._video_worker is None:
+            self.root.after(150, self._poll_video)
+            return
+
+        seq, bgr, _fps, _res, status_txt, status_col = self._video_worker.get_snapshot(
+            self._video_last_seq
+        )
+        self.video_status_lbl.configure(text=status_txt, foreground=status_col)
+
+        if bgr is not None and cv2 is not None and Image is not None and ImageTk is not None:
+            self._video_last_seq = seq
+            pop_active = self._video_popout is not None and self._video_popout.winfo_exists()
+            target_lbl = self._video_popout_label if pop_active else self.video_label
+            container = self._video_popout if pop_active else self.video_stage
+
+            if target_lbl is not None and container is not None:
+                if self.video_hud_var.get():
+                    self._draw_telemetry_hud(bgr)
+                cw = max(240, container.winfo_width() - 4)
+                ch = max(180, container.winfo_height() - 4)
+                fh, fw = bgr.shape[:2]
+                scale = min(cw / fw, ch / fh)
+                nw = max(1, int(fw * scale))
+                nh = max(1, int(fh * scale))
+                resized = cv2.resize(bgr, (nw, nh), interpolation=cv2.INTER_LINEAR)
+                rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+                photo = ImageTk.PhotoImage(image=Image.fromarray(rgb))
+                self._video_photo = photo
+                target_lbl.configure(image=photo, text="")
+
+        self.root.after(33, self._poll_video)
+
     def _on_close(self) -> None:
+        self._stop_video()
+        self._close_video_popout()
         if self.bridge is not None:
             self.bridge.stop()
         self.root.destroy()

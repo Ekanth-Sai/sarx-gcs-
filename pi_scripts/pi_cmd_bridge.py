@@ -81,6 +81,36 @@ class ManagedProcess:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
 
+    @staticmethod
+    def _gui_env_overrides(run_cmd: list[str], base_env: Dict[str, str]) -> Dict[str, str]:
+        """Populate X11/Wayland display vars when --gui is requested under systemd."""
+        overrides: Dict[str, str] = {}
+        if "--gui" not in run_cmd or os.name != "posix":
+            return overrides
+
+        if not base_env.get("DISPLAY") and os.path.exists("/tmp/.X11-unix/X0"):
+            overrides["DISPLAY"] = ":0"
+
+        if not base_env.get("XAUTHORITY"):
+            xauth = os.path.expanduser("~/.Xauthority")
+            if os.path.isfile(xauth):
+                overrides["XAUTHORITY"] = xauth
+
+        runtime_dir = base_env.get("XDG_RUNTIME_DIR")
+        if not runtime_dir and hasattr(os, "getuid"):
+            candidate = f"/run/user/{os.getuid()}"
+            if os.path.isdir(candidate):
+                runtime_dir = candidate
+                overrides["XDG_RUNTIME_DIR"] = candidate
+
+        if runtime_dir and not base_env.get("WAYLAND_DISPLAY"):
+            for sock_name in ("wayland-0", "wayland-1"):
+                if os.path.exists(os.path.join(runtime_dir, sock_name)):
+                    overrides["WAYLAND_DISPLAY"] = sock_name
+                    break
+
+        return overrides
+
     def start(self, cmd_override: Optional[list[str]] = None) -> Tuple[bool, str]:
         run_cmd = cmd_override if cmd_override is not None else self.cmd
         with self._lock:
@@ -95,6 +125,7 @@ class ManagedProcess:
                 return False, f"Missing python executable: {run_cmd[0]}"
 
             self._active_cmd = list(run_cmd)
+            gui_env = self._gui_env_overrides(run_cmd, os.environ)
             if self.use_tmux:
                 log_path = os.path.join("/tmp", f"sarx_{self.tmux_session}.log")
                 try:
@@ -102,12 +133,16 @@ class ManagedProcess:
                         pass
                 except Exception:
                     pass
+                env_prefix = " ".join(
+                    f"{k}={shlex.quote(v)}"
+                    for k, v in [("PYTHONUNBUFFERED", "1"), *gui_env.items()]
+                )
                 quoted = " ".join(shlex.quote(a) for a in run_cmd)
                 # Use `tee -i` so tmux C-c doesn't kill tee and cause BrokenPipeError
                 # while the script is printing shutdown messages and closing MP4s.
                 inner_cmd = (
                     f"cd {shlex.quote(self.cwd)} && "
-                    f"PYTHONUNBUFFERED=1 {quoted} 2>&1 | tee -i {shlex.quote(log_path)}; "
+                    f"{env_prefix} {quoted} 2>&1 | tee -i {shlex.quote(log_path)}; "
                     f"echo \"[{self.name} exited with code ${{PIPESTATUS[0]}}]\" | tee -a {shlex.quote(log_path)}"
                 )
                 shell_cmd = f"bash -lc {shlex.quote(inner_cmd)}"
@@ -126,6 +161,7 @@ class ManagedProcess:
 
             env = os.environ.copy()
             env["PYTHONUNBUFFERED"] = "1"
+            env.update(gui_env)
             try:
                 self._proc = subprocess.Popen(
                     run_cmd,

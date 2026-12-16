@@ -271,6 +271,7 @@ SCOUT_FLAG_SPEC = [
     ("--source", "str", False, "0", "Camera source index or video path"),
     ("--out-video", "str", False, "", "Output video filename"),
     ("--standby", "bool", False, "1", "Start in standby (wait for mission)"),
+    ("--gui", "bool", False, "1", "Show live OpenCV window on Pi display/VTX"),
     ("--no-record", "bool", False, "1", "Disable video recording"),
 ]
 

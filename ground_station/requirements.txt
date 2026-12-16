@@ -1,0 +1,5 @@
+# Ground Station Launcher (Windows / Laptop) Dependencies
+pymavlink>=2.4.40
+pyserial>=3.5
+opencv-python>=4.8.0
+pillow>=10.0.0
