@@ -94,6 +94,9 @@ class PiScoutPipeline:
         self.mavlink_baud = int(conn.get("baudrate", 115200))
         self.timeout_s = float(conn.get("timeout_s", 10.0))
         self.stale_timeout_s = float(conn.get("stale_timeout_s", 2.0))
+        self.min_satellites = int(conn.get("min_satellites", 0))
+        raw_max_hdop = conn.get("max_hdop")
+        self.max_hdop = float(raw_max_hdop) if raw_max_hdop is not None else None
         self.stream_rates_hz = conn.get("stream_rates_hz")
         self.mock_telem = bool(conn.get("fallback_if_unconnected", True))
 
@@ -304,6 +307,8 @@ class PiScoutPipeline:
             timeout_s=self.timeout_s,
             stale_timeout_s=self.stale_timeout_s,
             stream_rates_hz=self.stream_rates_hz,
+            min_satellites=self.min_satellites,
+            max_hdop=self.max_hdop,
         )
         self.mavlink.start()
 
