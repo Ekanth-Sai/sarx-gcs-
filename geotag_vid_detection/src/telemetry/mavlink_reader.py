@@ -56,6 +56,8 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
         timeout_s: float = 10.0,
         stale_timeout_s: float = 2.0,
         stream_rates_hz: Optional[Dict[str, float]] = None,
+        min_satellites: int = 0,
+        max_hdop: Optional[float] = None,
     ):
         self.connection_string = connection_string
         self.baudrate = baudrate
@@ -67,6 +69,8 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
         self.mock_if_missing = mock_if_missing
         self.timeout_s = timeout_s
         self.stale_timeout_s = max(0.1, float(stale_timeout_s))
+        self.min_satellites = max(0, int(min_satellites))
+        self.max_hdop = float(max_hdop) if max_hdop is not None else None
         self.stream_rates_hz = dict(DEFAULT_STREAM_RATES_HZ)
         if stream_rates_hz:
             for k, v in stream_rates_hz.items():
@@ -96,6 +100,7 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
         self._ground_speed: float = default_speed_mps
         self._gps_fix_type: Optional[int] = None
         self._satellites: int = 0
+        self._gps_hdop: Optional[float] = None
         self._last_msg_time: float = 0.0
         self._last_connect_attempt: float = 0.0
 
@@ -278,7 +283,15 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
 
         pos_fresh = self._is_fresh(self._position_time, now_mono)
         fix_fresh = self._is_fresh(self._gps_fix_time, now_mono)
-        fix_valid = fix_fresh and self._gps_fix_type is not None and self._gps_fix_type >= 3
+        sats_ok = (self.min_satellites <= 0) or (self._satellites >= self.min_satellites)
+        hdop_ok = (self.max_hdop is None) or (self._gps_hdop is not None and self._gps_hdop <= self.max_hdop)
+        fix_valid = (
+            fix_fresh
+            and self._gps_fix_type is not None
+            and self._gps_fix_type >= 3
+            and sats_ok
+            and hdop_ok
+        )
         using_defaults = False
 
         if pos_fresh and fix_valid:
@@ -324,6 +337,8 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
             using_defaults=using_defaults,
             altitude_source=altitude_source,
             gps_fix_type=self._gps_fix_type,
+            gps_satellites=self._satellites if fix_fresh else None,
+            gps_hdop=self._gps_hdop if fix_fresh else None,
             gps_timestamp_utc=gps_ts,
             attitude_timestamp_utc=att_ts,
         )
@@ -407,7 +422,10 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
                 elif msg_type == 'GPS_RAW_INT':
                     with self._lock:
                         self._gps_fix_type = int(msg.fix_type)
-                        self._satellites = msg.satellites_visible
+                        sats = getattr(msg, 'satellites_visible', 255)
+                        self._satellites = int(sats) if sats not in (None, 255) else 0
+                        eph = getattr(msg, 'eph', 65535)
+                        self._gps_hdop = round(eph / 100.0, 2) if eph not in (None, 65535) else None
                         self._gps_fix_time = now_mono
                         if self._lat == self.origin_lat and msg.lat != 0:
                             self._lat = msg.lat / 1e7

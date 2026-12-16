@@ -24,6 +24,10 @@ connection:
   # Maximum age in seconds before live MAVLink telemetry is treated as stale
   stale_timeout_s: 2.0
 
+  # GPS lock quality gates (recommended for M9N: min_satellites >= 10, max_hdop <= 2.0)
+  min_satellites: 10
+  max_hdop: 2.0
+
   # Requested MAVLink stream rates (Hz) via MAV_CMD_SET_MESSAGE_INTERVAL
   stream_rates_hz:
     attitude: 20

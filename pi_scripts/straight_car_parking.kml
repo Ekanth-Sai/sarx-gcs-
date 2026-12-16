@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2" xmlns:kml="http://www.opengis.net/kml/2.2" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:ex="http://earth.google.com/kml/ext">
+<Document id="document">
+	<ex:extension>base64;CooBCoEBCn8KAggBEnkKdwokCiAKAwjQDxoHCNLtZRD_ASEAAAAAAADwPykAAAAAAAAAABgAEg8KCAitgO8HEP8BEKAfGAAaGgoHCP___wcQQBIICK2A7wcQ_wEYoB8gACgAIgkIARIFCP___wcqFwgBEggI____BxD_ARkAAAAAAADwPyAAEgQIARAA</ex:extension>
+	<name>Untitled KML file</name>
+	<gx:CascadingStyle kml:id="__managed_style_0D71C1AC074395123328_highlight">
+		<ex:extension>base64;EgIYAQ</ex:extension>
+		<Style>
+			<IconStyle>
+				<scale>1.2</scale>
+				<Icon>
+					<href>https://earth.google.com/earth/document/icon?color=1976d2&amp;id=2000&amp;scale=4</href>
+				</Icon>
+				<hotSpot x="64" y="128" xunits="pixels" yunits="insetPixels"/>
+			</IconStyle>
+			<LabelStyle>
+			</LabelStyle>
+			<LineStyle>
+				<color>ff2dc0fb</color>
+				<width>4.8</width>
+			</LineStyle>
+			<PolyStyle>
+				<color>40ffffff</color>
+			</PolyStyle>
+			<BalloonStyle>
+				<displayMode>hide</displayMode>
+			</BalloonStyle>
+		</Style>
+	</gx:CascadingStyle>
+	<gx:CascadingStyle kml:id="__managed_style_0D71C1AC074395123328_normal">
+		<ex:extension>base64;EgIYAQ</ex:extension>
+		<Style>
+			<IconStyle>
+				<Icon>
+					<href>https://earth.google.com/earth/document/icon?color=1976d2&amp;id=2000&amp;scale=4</href>
+				</Icon>
+				<hotSpot x="64" y="128" xunits="pixels" yunits="insetPixels"/>
+			</IconStyle>
+			<LabelStyle>
+			</LabelStyle>
+			<LineStyle>
+				<color>ff2dc0fb</color>
+				<width>3.2</width>
+			</LineStyle>
+			<PolyStyle>
+				<color>40ffffff</color>
+			</PolyStyle>
+			<BalloonStyle>
+				<displayMode>hide</displayMode>
+			</BalloonStyle>
+		</Style>
+	</gx:CascadingStyle>
+	<StyleMap id="__managed_style_0D71C1AC074395123328">
+		<Pair>
+			<key>normal</key>
+			<styleUrl>#__managed_style_0D71C1AC074395123328_normal</styleUrl>
+		</Pair>
+		<Pair>
+			<key>highlight</key>
+			<styleUrl>#__managed_style_0D71C1AC074395123328_highlight</styleUrl>
+		</Pair>
+	</StyleMap>
+	<Placemark id="0A1B9E5B4B4395123320">
+		<name>wp-1</name>
+		<LookAt>
+			<longitude>78.36740395354127</longitude>
+			<latitude>17.52241418346551</latitude>
+			<altitude>10</altitude>
+			<heading>200.9550389388887</heading>
+			<tilt>0</tilt>
+			<gx:fovy>35</gx:fovy>
+			<range>97.85947496884549</range>
+			<altitudeMode>absolute</altitudeMode>
+		</LookAt>
+		<styleUrl>#__managed_style_0D71C1AC074395123328</styleUrl>
+		<Point>
+			<coordinates>78.36743641802472,17.52234317000936,640.1992927881332</coordinates>
+		</Point>
+	</Placemark>
+	<Placemark id="0E50A90F694395134859">
+		<name>wp-2</name>
+		<LookAt>
+			<longitude>78.36740395354127</longitude>
+			<latitude>17.52241418346551</latitude>
+			<altitude>10</altitude>
+			<heading>200.9550389388887</heading>
+			<tilt>0</tilt>
+			<gx:fovy>35</gx:fovy>
+			<range>97.85947496884549</range>
+			<altitudeMode>absolute</altitudeMode>
+		</LookAt>
+		<styleUrl>#__managed_style_0D71C1AC074395123328</styleUrl>
+		<Point>
+			<coordinates>78.36733075802748,17.52211353591279,639.6595173199888</coordinates>
+		</Point>
+	</Placemark>
+</Document>
+</kml>

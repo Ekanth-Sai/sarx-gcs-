@@ -137,6 +137,27 @@ class TestGeotagMerge(unittest.TestCase):
             self.assertTrue(snap_nofix.using_defaults)
             self.assertAlmostEqual(snap_nofix.latitude, 17.0)
 
+            # Enforce min_satellites and max_hdop gates when configured
+            reader._gps_fix_type = 3
+            reader.min_satellites = 10
+            reader.max_hdop = 2.0
+            reader._satellites = 8
+            reader._gps_hdop = 1.2
+            snap_low_sats = reader._build_snapshot(time.time(), now_mono=now_mono)
+            self.assertTrue(snap_low_sats.using_defaults)
+            self.assertEqual(snap_low_sats.gps_satellites, 8)
+            self.assertAlmostEqual(snap_low_sats.gps_hdop, 1.2)
+
+            reader._satellites = 12
+            reader._gps_hdop = 2.5
+            snap_high_hdop = reader._build_snapshot(time.time(), now_mono=now_mono)
+            self.assertTrue(snap_high_hdop.using_defaults)
+
+            reader._gps_hdop = 1.1
+            snap_good = reader._build_snapshot(time.time(), now_mono=now_mono)
+            self.assertFalse(snap_good.using_defaults)
+            self.assertAlmostEqual(snap_good.latitude, 17.385)
+
             # Expire all streams past stale_timeout_s
             snap_stale = reader._build_snapshot(time.time(), now_mono=now_mono + 2.5)
             self.assertTrue(snap_stale.using_defaults)

@@ -58,6 +58,9 @@ class TelemetryParameterLogger:
                 "gps_timestamp_utc": human_gps_ts,
                 "lat_deg": snapshot.latitude,
                 "lon_deg": snapshot.longitude,
+                "fix_type": snapshot.gps_fix_type,
+                "satellites": snapshot.gps_satellites,
+                "hdop": snapshot.gps_hdop,
                 "using_defaults": snapshot.using_defaults,
             },
         }

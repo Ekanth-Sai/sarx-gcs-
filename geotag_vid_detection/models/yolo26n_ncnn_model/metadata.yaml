@@ -1,7 +1,7 @@
 description: Ultralytics YOLO26n model trained on /home/lq/codes/ultralytics/ultralytics/cfg/datasets/coco.yaml
 author: Ultralytics
-date: "2026-12-10T10:17:05.790062+05:30"
-version: "8.4.230"
+date: "2026-12-16T11:34:20.650231+05:30"
+version: "8.4.240"
 license: AGPL-3.0 License (https://ultralytics.com/license)
 docs: https://docs.ultralytics.com
 stride: 32
@@ -9,8 +9,8 @@ task: detect
 head: Detect
 batch: 1
 imgsz:
-- 480
-- 480
+- 640
+- 640
 names:
   0: person
   1: bicycle
@@ -93,6 +93,7 @@ names:
   78: hair drier
   79: toothbrush
 args:
-  quantize: null
+  quantize: 16
+  embed: null
 channels: 3
 end2end: false

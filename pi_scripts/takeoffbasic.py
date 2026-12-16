@@ -60,7 +60,7 @@ master.motors_armed_wait()
 print("Motors armed!")
 
 # 5. Takeoff to 5 meters
-target_alt = 5.0
+target_alt = 15.0
 print(f"Taking off to {target_alt}m...")
 master.mav.command_long_send(
     master.target_system,
