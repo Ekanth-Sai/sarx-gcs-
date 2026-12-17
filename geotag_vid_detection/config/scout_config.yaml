@@ -129,6 +129,7 @@ geotagging:
     -90: 45.0
     -60: 30.0
     -30: 25.0
+    
 
   # Skip geotagging updates when drone is banking/pitching steeply during turns
   max_bank_deg: 20.0

@@ -194,7 +194,9 @@ class PiScoutPipeline:
         self.raw_video_writer: Optional[cv2.VideoWriter] = None
 
     def _resolve_min_grazing_angle(self, geo: dict) -> float:
-        """Selects min_grazing_angle_deg from per-tilt map when available, else scalar default."""
+        """Selects min_grazing_angle_deg from explicit override, per-tilt map, or scalar default."""
+        if geo.get("min_grazing_angle_override") and geo.get("min_grazing_angle_deg") is not None:
+            return float(geo["min_grazing_angle_deg"])
         by_tilt = geo.get("min_grazing_angle_by_tilt")
         if isinstance(by_tilt, dict) and by_tilt:
             for tilt_key, angle in by_tilt.items():
@@ -870,6 +872,10 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
                         help="YOLO person confidence threshold (default: 0.25)")
     parser.add_argument("--calibration", default=cam.get("calibration_file"),
                         help="Optional YAML camera calibration file with K and D")
+    parser.add_argument("--width", type=int, default=None,
+                        help="Override camera capture width in pixels (e.g. 1280)")
+    parser.add_argument("--height", type=int, default=None,
+                        help="Override camera capture height in pixels (e.g. 720)")
     parser.add_argument("--resolution", default=None,
                         help="Override camera resolution (e.g. 720, 1080, or WIDTHxHEIGHT)")
     parser.add_argument("--max-frames", type=int, default=None,
@@ -881,6 +887,8 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
                         help="Survivor deduplication cluster radius in meters")
     parser.add_argument("--min-det", type=int, default=geo.get("min_detections_to_confirm", 3),
                         help="Consecutive detections needed to confirm survivor")
+    parser.add_argument("--min-grazing-angle", type=float, default=None,
+                        help="Minimum ray grazing angle in degrees (overrides YAML min_grazing_angle_deg and per-tilt map)")
 
     # Output options
     parser.add_argument("--headless", action="store_true", default=out.get("headless", True),
@@ -909,10 +917,80 @@ def print_active_flags(args: argparse.Namespace, cfg: Dict[str, Any]) -> None:
     print("=" * 78)
     for key in sorted(vars(args)):
         flag_name = f"--{key.replace('_', '-')}"
-        print(f"  {flag_name:<18}: {getattr(args, key)!r}")
-    print(f"  {'resolved-size':<18}: {cam.get('width', 1280)}x{cam.get('height', 720)}")
-    print(f"  {'exposure-mode':<18}: {cam.get('exposure_mode', 'sport')!r}")
+        print(f"  {flag_name:<20}: {getattr(args, key)!r}")
+    print(f"  {'resolved-size':<20}: {cam.get('width', 1280)}x{cam.get('height', 720)}")
+    print(f"  {'exposure-mode':<20}: {cam.get('exposure_mode', 'sport')!r}")
     print("=" * 78, flush=True)
+
+
+def apply_cli_overrides(cfg: Dict[str, Any], args: argparse.Namespace) -> Dict[str, Any]:
+    """Merge parsed CLI arguments into the loaded YAML config dictionary."""
+    cfg.setdefault("connection", {})["port"] = args.port
+    cfg.setdefault("connection", {})["baudrate"] = args.baud
+
+    src = int(args.source) if args.source.isdigit() else args.source
+    cam_cfg = cfg.setdefault("camera", {})
+    cam_cfg["source"] = src
+    cam_cfg["mount_pitch_deg"] = args.tilt
+    cam_cfg["hfov_deg"] = args.hfov
+    cam_cfg["shutter_us"] = args.shutter
+    cam_cfg["analogue_gain"] = args.gain
+    cam_cfg["invert_vertical"] = args.invert_vertical
+    if args.calibration is not None:
+        cam_cfg["calibration_file"] = args.calibration
+    if args.resolution is not None:
+        presets = {"720": (1280, 720), "1080": (1920, 1080)}
+        res = str(args.resolution).strip().lower()
+        if res in presets:
+            rw, rh = presets[res]
+        elif "x" in res:
+            w_s, h_s = res.split("x", 1)
+            rw, rh = int(w_s), int(h_s)
+        else:
+            raise ValueError(f"Invalid --resolution '{args.resolution}'. Use 720, 1080, or WIDTHxHEIGHT.")
+        cam_cfg["width"] = rw
+        cam_cfg["height"] = rh
+    if args.width is not None:
+        if args.width <= 0:
+            raise ValueError(f"Invalid --width '{args.width}'. Must be > 0.")
+        cam_cfg["width"] = args.width
+    if args.height is not None:
+        if args.height <= 0:
+            raise ValueError(f"Invalid --height '{args.height}'. Must be > 0.")
+        cam_cfg["height"] = args.height
+
+    cfg.setdefault("flight", {})["default_altitude_agl_m"] = args.alt
+    cfg.setdefault("flight", {})["default_speed_mps"] = args.speed
+
+    det_cfg = cfg.setdefault("detection", {})
+    det_cfg["backend"] = args.backend
+    det_cfg["model_path"] = args.model
+    det_cfg["imgsz"] = args.imgsz
+    det_cfg["target_fps"] = args.fps
+    det_cfg["cpu_threads"] = args.threads
+    det_cfg["confidence_threshold"] = args.conf
+    if args.max_frames is not None:
+        cfg["max_frames"] = args.max_frames
+
+    geo_cfg = cfg.setdefault("geotagging", {})
+    geo_cfg["dedup_radius_m"] = args.dedup
+    geo_cfg["min_detections_to_confirm"] = args.min_det
+    if args.min_grazing_angle is not None:
+        if not (0.0 <= args.min_grazing_angle <= 90.0):
+            raise ValueError(
+                f"Invalid --min-grazing-angle '{args.min_grazing_angle}'. Must be between 0 and 90 degrees."
+            )
+        geo_cfg["min_grazing_angle_deg"] = args.min_grazing_angle
+        geo_cfg["min_grazing_angle_override"] = True
+
+    out_cfg = cfg.setdefault("output", {})
+    out_cfg["headless"] = args.headless
+    out_cfg["record_video"] = args.record
+    if args.out_video:
+        out_cfg["video_filename"] = args.out_video
+    cfg["standby"] = args.standby
+    cfg["ctrl_port"] = args.ctrl_port
+    return cfg
 
 
 def main():
@@ -929,52 +1007,7 @@ def main():
     args = parser.parse_args()
 
     # 4. Merge CLI overrides into cfg dict
-    cfg.setdefault("connection", {})["port"] = args.port
-    cfg.setdefault("connection", {})["baudrate"] = args.baud
-
-    src = int(args.source) if args.source.isdigit() else args.source
-    cfg.setdefault("camera", {})["source"] = src
-    cfg.setdefault("camera", {})["mount_pitch_deg"] = args.tilt
-    cfg.setdefault("camera", {})["hfov_deg"] = args.hfov
-    cfg.setdefault("camera", {})["shutter_us"] = args.shutter
-    cfg.setdefault("camera", {})["analogue_gain"] = args.gain
-    cfg.setdefault("camera", {})["invert_vertical"] = args.invert_vertical
-    if args.calibration is not None:
-        cfg.setdefault("camera", {})["calibration_file"] = args.calibration
-    if args.resolution is not None:
-        presets = {"720": (1280, 720), "1080": (1920, 1080)}
-        res = str(args.resolution).strip().lower()
-        if res in presets:
-            rw, rh = presets[res]
-        elif "x" in res:
-            w_s, h_s = res.split("x", 1)
-            rw, rh = int(w_s), int(h_s)
-        else:
-            raise ValueError(f"Invalid --resolution '{args.resolution}'. Use 720, 1080, or WIDTHxHEIGHT.")
-        cfg.setdefault("camera", {})["width"] = rw
-        cfg.setdefault("camera", {})["height"] = rh
-
-    cfg.setdefault("flight", {})["default_altitude_agl_m"] = args.alt
-    cfg.setdefault("flight", {})["default_speed_mps"] = args.speed
-
-    cfg.setdefault("detection", {})["backend"] = args.backend
-    cfg.setdefault("detection", {})["model_path"] = args.model
-    cfg.setdefault("detection", {})["imgsz"] = args.imgsz
-    cfg.setdefault("detection", {})["target_fps"] = args.fps
-    cfg.setdefault("detection", {})["cpu_threads"] = args.threads
-    cfg.setdefault("detection", {})["confidence_threshold"] = args.conf
-    if args.max_frames is not None:
-        cfg["max_frames"] = args.max_frames
-
-    cfg.setdefault("geotagging", {})["dedup_radius_m"] = args.dedup
-    cfg.setdefault("geotagging", {})["min_detections_to_confirm"] = args.min_det
-
-    cfg.setdefault("output", {})["headless"] = args.headless
-    cfg.setdefault("output", {})["record_video"] = args.record
-    if args.out_video:
-        cfg.setdefault("output", {})["video_filename"] = args.out_video
-    cfg["standby"] = args.standby
-    cfg["ctrl_port"] = args.ctrl_port
+    apply_cli_overrides(cfg, args)
 
     # 5. Print active flags and run pipeline
     print_active_flags(args, cfg)

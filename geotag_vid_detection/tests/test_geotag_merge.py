@@ -10,7 +10,7 @@ from unittest.mock import patch
 import numpy as np
 import yaml
 
-from pi_scout_runner import PiScoutPipeline
+from pi_scout_runner import PiScoutPipeline, apply_cli_overrides, build_arg_parser
 from src.core.types import BoundingBox, Detection, Geotag, Telemetry
 from src.detection.onnx_detector import OnnxPersonDetector
 from src.geometry.camera import CameraModel
@@ -304,6 +304,84 @@ class TestGeotagMerge(unittest.TestCase):
         self.assertAlmostEqual(det.bbox.ymin, 100.0, places=2)
         self.assertAlmostEqual(det.bbox.xmax, 200.0, places=2)
         self.assertAlmostEqual(det.bbox.ymax, 300.0, places=2)
+
+    def test_cli_width_height_and_min_grazing_angle_overrides(self):
+        base_cfg = {
+            "camera": {"width": 1280, "height": 720, "mount_pitch_deg": -90.0},
+            "geotagging": {
+                "min_grazing_angle_deg": 45.0,
+                "min_grazing_angle_by_tilt": {-90: 45.0, -60: 30.0, -30: 25.0},
+            },
+            "output": {"headless": True},
+        }
+
+        # 1. Explicit --width, --height, and --min-grazing-angle override YAML & per-tilt map
+        cfg1 = json.loads(json.dumps(base_cfg))
+        cfg1["geotagging"]["min_grazing_angle_by_tilt"] = {-90: 45.0, -60: 30.0, -30: 25.0}
+        parser = build_arg_parser(cfg1)
+        args = parser.parse_args(["--width", "1640", "--height", "1232", "--min-grazing-angle", "18.5"])
+        apply_cli_overrides(cfg1, args)
+        p1 = PiScoutPipeline(cfg1)
+        self.assertEqual(p1.camera_width, 1640)
+        self.assertEqual(p1.camera_height, 1232)
+        self.assertAlmostEqual(p1.min_grazing_angle_deg, 18.5)
+
+        # 2. When flags are omitted, --resolution works and per-tilt map remains active
+        cfg2 = json.loads(json.dumps(base_cfg))
+        cfg2["geotagging"]["min_grazing_angle_by_tilt"] = {-90: 45.0, -60: 30.0, -30: 25.0}
+        parser2 = build_arg_parser(cfg2)
+        args2 = parser2.parse_args(["--resolution", "1080", "--tilt", "-30"])
+        apply_cli_overrides(cfg2, args2)
+        p2 = PiScoutPipeline(cfg2)
+        self.assertEqual(p2.camera_width, 1920)
+        self.assertEqual(p2.camera_height, 1080)
+        self.assertAlmostEqual(p2.min_grazing_angle_deg, 25.0)
+
+        # 3. Single dimension --width overrides only width while keeping YAML height
+        cfg3 = json.loads(json.dumps(base_cfg))
+        parser3 = build_arg_parser(cfg3)
+        args3 = parser3.parse_args(["--width", "1920"])
+        apply_cli_overrides(cfg3, args3)
+        p3 = PiScoutPipeline(cfg3)
+        self.assertEqual(p3.camera_width, 1920)
+        self.assertEqual(p3.camera_height, 720)
+
+        # 4. Invalid flag bounds raise ValueError
+        for bad_argv in (["--width", "0"], ["--height", "-10"], ["--min-grazing-angle", "-1"], ["--min-grazing-angle", "95"]):
+            cfg_bad = json.loads(json.dumps(base_cfg))
+            bad_args = build_arg_parser(cfg_bad).parse_args(bad_argv)
+            with self.assertRaises(ValueError):
+                apply_cli_overrides(cfg_bad, bad_args)
+
+    def test_remote_codec_scout_flag_spec_includes_new_flags(self):
+        import sys
+        common_dir = str(Path(__file__).resolve().parents[2] / "common")
+        if common_dir not in sys.path:
+            sys.path.insert(0, common_dir)
+        import remote_cmd_codec as rc
+
+        spec_by_flag = {row[0]: row for row in rc.SCOUT_FLAG_SPEC}
+        for flag in ("--width", "--height", "--min-grazing-angle"):
+            self.assertIn(flag, spec_by_flag)
+            self.assertFalse(spec_by_flag[flag][2])  # Unchecked by default
+
+        # Default enabled flags omit unchecked new flags
+        default_vals = {f: v for f, _k, en, v, _h in rc.SCOUT_FLAG_SPEC if en and v != ""}
+        default_cli = rc.build_flag_args(rc.SCOUT_FLAG_SPEC, default_vals)
+        self.assertNotIn("--width", default_cli)
+        self.assertNotIn("--height", default_cli)
+        self.assertNotIn("--min-grazing-angle", default_cli)
+
+        # Checking/setting the new flags emits valid CLI args for pi_scout_runner.py
+        custom_vals = dict(default_vals)
+        custom_vals.update({"--width": "1640", "--height": "1232", "--min-grazing-angle": "22.5"})
+        custom_cli = rc.build_flag_args(rc.SCOUT_FLAG_SPEC, custom_vals)
+        self.assertIn("--width", custom_cli)
+        self.assertEqual(custom_cli[custom_cli.index("--width") + 1], "1640")
+        self.assertIn("--height", custom_cli)
+        self.assertEqual(custom_cli[custom_cli.index("--height") + 1], "1232")
+        self.assertIn("--min-grazing-angle", custom_cli)
+        self.assertEqual(custom_cli[custom_cli.index("--min-grazing-angle") + 1], "22.5")
 
 
 if __name__ == "__main__":
