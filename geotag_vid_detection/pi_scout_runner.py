@@ -464,20 +464,30 @@ class PiScoutPipeline:
                     self._start_session()
                 elif cmd == "stop":
                     self._stop_session()
-                confirmed = self.survivor_table.get_confirmed_survivors() if self.survivor_table else []
-                first_s = None
-                if confirmed:
-                    s0 = confirmed[0]
-                    first_s = {
-                        "id": s0.survivor_id,
-                        "lat": round(s0.latitude, 7),
-                        "lon": round(s0.longitude, 7),
+                confirmed = []
+                table = self.survivor_table
+                if table is not None:
+                    for _ in range(3):
+                        try:
+                            confirmed = table.get_confirmed_survivors()
+                            break
+                        except RuntimeError:
+                            continue
+                all_s = [
+                    {
+                        "id": s.survivor_id,
+                        "lat": round(s.latitude, 7),
+                        "lon": round(s.longitude, 7),
                     }
+                    for s in confirmed
+                ]
+                first_s = all_s[0] if all_s else None
                 reply = json.dumps({
                     "active": self.detecting,
                     "recording": self.video_writer is not None,
-                    "survivors": len(confirmed),
+                    "survivors": len(all_s),
                     "first_survivor": first_s,
+                    "all_survivors": all_s,
                 }).encode("utf-8")
                 try:
                     self._ctrl_sock.sendto(reply, addr)

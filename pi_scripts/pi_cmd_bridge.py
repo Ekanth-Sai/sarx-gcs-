@@ -42,6 +42,7 @@ STALE_FLIGHT_SCRIPTS = (
     "saketh.py",
     "saketh2.py",
     "saketh_servo.py",
+    "saketh_person_servo.py",
     "yaw_takeoff.py",
     "guided.py",
 )

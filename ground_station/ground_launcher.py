@@ -961,9 +961,9 @@ class GroundLauncherApp:
         )
         self.stop_scout_btn.pack(side="left", expand=True, fill="x", padx=(4, 0))
 
-        # Card 2: Mission (saketh.py / saketh2.py / saketh_servo.py)
+        # Card 2: Mission (saketh*.py)
         mission_card = ttk.LabelFrame(
-            ctrl_frame, text="2. Mission (saketh.py / saketh2.py / saketh_servo.py)"
+            ctrl_frame, text="2. Mission (saketh.py / saketh2.py / saketh_servo.py / saketh_person_servo.py)"
         )
         mission_card.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
 
@@ -983,7 +983,7 @@ class GroundLauncherApp:
             script_frame,
             textvariable=self.mission_script_var,
             values=list(rc.MISSION_SCRIPTS),
-            width=16,
+            width=23,
             state="readonly",
         )
         self.mission_script_combo.pack(side="left")
@@ -1063,7 +1063,7 @@ class GroundLauncherApp:
         ).pack(anchor="e", padx=6, pady=(0, 4))
 
         mission_log_frame = ttk.LabelFrame(
-            terms_frame, text="Mission Output (saketh.py / saketh2.py / saketh_servo.py)"
+            terms_frame, text="Mission Output (saketh.py / saketh2.py / saketh_servo.py / saketh_person_servo.py)"
         )
         mission_log_frame.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
         self.mission_log_text = scrolledtext.ScrolledText(

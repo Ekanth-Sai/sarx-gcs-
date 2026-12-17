@@ -9,11 +9,11 @@ the Person-Detect Test sequence:
   1. Pre-arm checks (GPS 3D fix, satellites, HDOP, battery) -> store takeoff GPS
   2. Switch to GUIDED -> ARM -> Takeoff & start vision (pi_scout_runner.py)
   3. Navigate through all KML waypoints in order
-  4. On first human detection:
+  4. On each unique human detection:
        - Mark the detected GPS coordinate
        - Navigate to that coordinate at current waypoint altitude
        - Perform a 360-degree yaw rotation
-       - Resume remaining waypoints
+       - Resume remaining waypoints (or divert to next detected human)
   5. Return to the stored takeoff (launch) coordinate (or --land if given) and LAND
 
 Safety:
@@ -44,7 +44,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil
@@ -159,6 +159,7 @@ class VisionClient:
         self.active: Optional[bool] = None
         self.survivors: int = 0
         self.first_survivor: Optional[dict] = None
+        self.all_survivors: List[dict] = []
         self._last_ok: float = 0.0
         self._last_poll: float = 0.0
         self._lock = threading.Lock()
@@ -167,21 +168,37 @@ class VisionClient:
         with self._lock:
             try:
                 self.sock.sendto(json.dumps({"cmd": cmd}).encode("utf-8"), self.addr)
-                data, _ = self.sock.recvfrom(1024)
+                data, _ = self.sock.recvfrom(8192)
                 reply = json.loads(data.decode("utf-8"))
                 self.active = bool(reply.get("active", False))
                 self.survivors = int(reply.get("survivors", 0))
-                self.first_survivor = reply.get("first_survivor")
+                first_s = reply.get("first_survivor")
+                raw_all = reply.get("all_survivors")
+                self.first_survivor = dict(first_s) if isinstance(first_s, dict) else None
+                if isinstance(raw_all, list):
+                    self.all_survivors = [dict(s) for s in raw_all if isinstance(s, dict)]
+                elif self.first_survivor is not None:
+                    self.all_survivors = [self.first_survivor]
+                else:
+                    self.all_survivors = []
                 self._last_ok = time.time()
                 return True
             except Exception:
                 if self._last_ok == 0.0 or (time.time() - self._last_ok) > 3.5:
                     self.active = None
                     self.first_survivor = None
+                    self.all_survivors = []
                 return False
 
+    def get_confirmed_survivors(self) -> List[dict]:
+        """Return a thread-safe snapshot of confirmed survivor dicts."""
+        with self._lock:
+            return [dict(s) for s in self.all_survivors]
+
     def start(self) -> None:
-        self.first_survivor = None
+        with self._lock:
+            self.first_survivor = None
+            self.all_survivors = []
         threading.Thread(target=self.send_cmd_sync, args=("start",), daemon=True).start()
 
     def stop(self) -> None:
@@ -728,8 +745,9 @@ def run_mission(args: argparse.Namespace) -> int:
                         break
                     time.sleep(0.1)
 
-        # 7. Navigate waypoints with Person-Detect Test diversion
-        person_handled = False
+        # 7. Navigate waypoints with multi-survivor Person-Detect diversion
+        handled_survivor_ids: Set[int] = set()
+        persons_handled = 0
         wp_idx = 0
         dwell_until = 0.0
         last_log = 0.0
@@ -743,13 +761,37 @@ def run_mission(args: argparse.Namespace) -> int:
             vision.poll_if_due(0.5)
             wp = explore_wps[wp_idx]
 
-            # Check for first human detection
-            if not person_handled and vision.first_survivor:
-                fs = vision.first_survivor
-                p_lat = float(fs["lat"])
-                p_lon = float(fs["lon"])
+            # Check for next unhandled unique human detection
+            next_person: Optional[Tuple[int, dict]] = None
+            for idx_s, s in enumerate(vision.get_confirmed_survivors()):
+                raw_id = s.get("id", idx_s + 1)
+                try:
+                    sid = int(raw_id)
+                except (TypeError, ValueError):
+                    sid = idx_s + 1
+                if sid not in handled_survivor_ids:
+                    next_person = (sid, s)
+                    break
+
+            if next_person is not None:
+                p_id, fs = next_person
+                try:
+                    p_lat = float(fs["lat"])
+                    p_lon = float(fs["lon"])
+                except (KeyError, TypeError, ValueError):
+                    handled_survivor_ids.add(p_id)
+                    continue
+
+                d_from_home = haversine_m(takeoff_lat, takeoff_lon, p_lat, p_lon)
+                if d_from_home > args.max_wp_dist:
+                    print(
+                        f"[warn] Person #{p_id} coord ({p_lat:.7f}, {p_lon:.7f}) is "
+                        f"{d_from_home:.0f}m from takeoff (> max {args.max_wp_dist:.0f}m); skipping."
+                    )
+                    handled_survivor_ids.add(p_id)
+                    continue
+
                 p_alt = wp.alt
-                p_id = fs.get("id", "?")
                 print(
                     f"\n[PERSON DETECTED] ID={p_id} marked at "
                     f"({p_lat:.7f}, {p_lon:.7f}) -> diverting at alt={p_alt:.1f}m!"
@@ -763,17 +805,18 @@ def run_mission(args: argparse.Namespace) -> int:
                         return 1
                     mav.goto(p_lat, p_lon, p_alt)
                     d_person = haversine_m(tlm.lat, tlm.lon, p_lat, p_lon)
+                    alt_ok = abs(tlm.rel_alt - p_alt) <= max(2.0, args.accept_radius)
                     if time.time() - last_log >= 1.0:
                         last_log = time.time()
-                        print(f"[person-nav] Distance to person: {d_person:.1f} m")
-                    if d_person <= args.accept_radius:
+                        print(f"[person-nav] Person #{p_id} distance: {d_person:.1f} m | alt={tlm.rel_alt:.1f}m")
+                    if d_person <= args.accept_radius and alt_ok:
                         break
                     time.sleep(0.1)
 
                 # Perform 360-degree yaw rotation
                 yaw_duration = 360.0 / max(5.0, args.yaw_rate)
                 print(
-                    f"[yaw-360] Arrived at person coordinate -> rotating 360 deg "
+                    f"[yaw-360] Arrived at Person #{p_id} -> rotating 360 deg "
                     f"({args.yaw_rate:.0f} deg/s for {yaw_duration:.1f}s)..."
                 )
                 yaw_start = time.time()
@@ -788,8 +831,12 @@ def run_mission(args: argparse.Namespace) -> int:
                         break
                     time.sleep(0.1)
 
-                print("[yaw-360] 360-degree yaw rotation complete -> resuming waypoints!\n")
-                person_handled = True
+                handled_survivor_ids.add(p_id)
+                persons_handled += 1
+                print(
+                    f"[yaw-360] 360-degree yaw rotation complete for Person #{p_id} "
+                    f"(handled={persons_handled}) -> resuming waypoints!\n"
+                )
                 dwell_until = 0.0
                 continue
 
@@ -802,7 +849,7 @@ def run_mission(args: argparse.Namespace) -> int:
                 last_log = time.time()
                 print(
                     f"[explore] WP {wp_idx + 1}/{len(explore_wps)} | "
-                    f"d={d:.1f}m | alt={tlm.rel_alt:.1f}m"
+                    f"d={d:.1f}m | alt={tlm.rel_alt:.1f}m | persons={persons_handled}"
                 )
 
             if d <= args.accept_radius and alt_ok:

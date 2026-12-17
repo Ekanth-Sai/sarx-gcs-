@@ -278,7 +278,7 @@ SCOUT_FLAG_SPEC = [
     ("--no-record", "bool", False, "1", "Disable video recording"),
 ]
 
-MISSION_SCRIPTS = ("saketh.py", "saketh2.py", "saketh_servo.py")
+MISSION_SCRIPTS = ("saketh.py", "saketh2.py", "saketh_servo.py", "saketh_person_servo.py")
 DEFAULT_MISSION_SCRIPT = "saketh.py"
 
 MISSION_FLAG_SPEC = [
@@ -325,10 +325,20 @@ SERVO_MISSION_FLAG_SPEC = [
 ]
 
 
+PERSON_SERVO_MISSION_FLAG_SPEC = [
+    *SERVO_MISSION_FLAG_SPEC[:3],
+    ("--vision-port", "int", True, "14560", "pi_scout_runner UDP control port"),
+    *SERVO_MISSION_FLAG_SPEC[3:],
+]
+
+
 def get_mission_flag_spec(script_name: str) -> list:
     """Return the CLI flag specification for the selected mission script."""
-    if script_name.strip() == "saketh_servo.py":
+    name = script_name.strip()
+    if name == "saketh_servo.py":
         return SERVO_MISSION_FLAG_SPEC
+    if name == "saketh_person_servo.py":
+        return PERSON_SERVO_MISSION_FLAG_SPEC
     return MISSION_FLAG_SPEC
 
 
