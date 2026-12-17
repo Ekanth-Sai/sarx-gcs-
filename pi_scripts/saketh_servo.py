@@ -250,13 +250,27 @@ class MavClient:
     def wait_heartbeat(self, timeout: float = 30.0) -> bool:
         print(f"[mav] Waiting for flight controller heartbeat on {self.conn_str} ...")
         deadline = time.time() + timeout
+        seen_other = set()
         while time.time() < deadline:
-            hb = self.master.wait_heartbeat(timeout=1.0)
+            hb = self.master.recv_match(type="HEARTBEAT", blocking=True, timeout=1.0)
             if hb is None or hb.get_type() != "HEARTBEAT":
                 continue
-            if getattr(hb, "type", None) != mavutil.mavlink.MAV_TYPE_GCS:
-                self._target_sys = hb.get_srcSystem() or 1
-                self._target_comp = hb.get_srcComponent() or 1
+            src_sys = hb.get_srcSystem()
+            src_comp = hb.get_srcComponent()
+            hb_type = getattr(hb, "type", None)
+            hb_ap = getattr(hb, "autopilot", mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+            is_autopilot = (
+                src_comp == mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+                and hb_ap != mavutil.mavlink.MAV_AUTOPILOT_INVALID
+                and hb_type
+                not in (
+                    mavutil.mavlink.MAV_TYPE_GCS,
+                    mavutil.mavlink.MAV_TYPE_ONBOARD_CONTROLLER,
+                )
+            )
+            if is_autopilot:
+                self._target_sys = src_sys or 1
+                self._target_comp = src_comp or 1
                 self.master.target_system = self._target_sys
                 self.master.target_component = self._target_comp
                 with self.tlm._lock:
@@ -273,6 +287,12 @@ class MavClient:
                 )
                 self.request_streams()
                 return True
+            if (src_sys, src_comp) not in seen_other:
+                seen_other.add((src_sys, src_comp))
+                print(
+                    f"[mav] Ignoring non-autopilot heartbeat (sys={src_sys}, comp={src_comp}, "
+                    f"type={hb_type}); still waiting for Pixhawk (comp=1)..."
+                )
         return False
 
     def start(self) -> None:

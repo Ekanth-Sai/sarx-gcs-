@@ -252,10 +252,20 @@ class MavClient:
         print(f"[mav] Waiting for flight controller heartbeat on {self.conn_str} ...")
         deadline = time.time() + timeout
         while time.time() < deadline:
-            hb = self.master.wait_heartbeat(timeout=1.0)
+            hb = self.master.recv_match(type="HEARTBEAT", blocking=True, timeout=1.0)
             if hb is None or hb.get_type() != "HEARTBEAT":
                 continue
-            if getattr(hb, "type", None) != mavutil.mavlink.MAV_TYPE_GCS:
+            is_autopilot = (
+                hb.get_srcComponent() == mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
+                and getattr(hb, "autopilot", mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+                != mavutil.mavlink.MAV_AUTOPILOT_INVALID
+                and getattr(hb, "type", None)
+                not in (
+                    mavutil.mavlink.MAV_TYPE_GCS,
+                    mavutil.mavlink.MAV_TYPE_ONBOARD_CONTROLLER,
+                )
+            )
+            if is_autopilot:
                 self._target_sys = hb.get_srcSystem() or 1
                 self._target_comp = hb.get_srcComponent() or 1
                 self.master.target_system = self._target_sys
