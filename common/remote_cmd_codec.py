@@ -275,7 +275,7 @@ SCOUT_FLAG_SPEC = [
     ("--no-record", "bool", False, "1", "Disable video recording"),
 ]
 
-MISSION_SCRIPTS = ("saketh.py", "saketh2.py")
+MISSION_SCRIPTS = ("saketh.py", "saketh2.py", "saketh_servo.py")
 DEFAULT_MISSION_SCRIPT = "saketh.py"
 
 MISSION_FLAG_SPEC = [
@@ -295,6 +295,37 @@ MISSION_FLAG_SPEC = [
     ("--max-wp-dist", "float", False, "2000.0", "Max waypoint distance (m)"),
     ("--max-alt", "float", False, "120.0", "Max allowed altitude (m)"),
 ]
+
+SERVO_MISSION_FLAG_SPEC = [
+    ("--kml", "str", True, "cricket_ground.kml", "KML waypoint filename"),
+    ("--alt", "float", True, "10", "Takeoff/cruise altitude (m)"),
+    ("--delay", "int", True, "10", "Countdown timer before launch (s)"),
+    ("--dry-run", "bool", False, "1", "Dry-run: check KML, SERVO params & cycle servos"),
+    ("--servo-channels", "str", True, "9,10,11,12,13", "Servo channels for WP 1..N"),
+    ("--servo-open-pwm", "int", True, "900", "PWM to OPEN/drop payload (us)"),
+    ("--servo-close-pwm", "int", True, "1900", "PWM for CLOSED/locked state (us)"),
+    ("--servo-hold", "float", True, "2.0", "Hover hold after servo trigger (s)"),
+    ("--servo-init-close", "bool", False, "1", "Close all servos before arming"),
+    ("--servo-reclose", "bool", False, "1", "Re-close servo after drop hold"),
+    ("--dry-run-dwell", "float", False, "1.5", "Dwell per dry-run step (s)"),
+    ("--launch", "str", False, "", "Optional launch coord 'lat,lon'"),
+    ("--land", "str", False, "", "Optional land coord 'lat,lon'"),
+    ("--land-at-launch", "bool", False, "1", "Land at --launch coord"),
+    ("--use-kml-alt", "bool", False, "1", "Use positive KML altitudes"),
+    ("--accept-radius", "float", False, "2.5", "Waypoint acceptance radius (m)"),
+    ("--dwell", "float", False, "1.0", "Stabilize dwell at WP before drop (s)"),
+    ("--min-sats", "int", False, "8", "Min GPS satellites for prearm"),
+    ("--max-hdop", "float", False, "2.0", "Max GPS HDOP for prearm"),
+    ("--max-wp-dist", "float", False, "2000.0", "Max waypoint distance (m)"),
+    ("--max-alt", "float", False, "120.0", "Max allowed altitude (m)"),
+]
+
+
+def get_mission_flag_spec(script_name: str) -> list:
+    """Return the CLI flag specification for the selected mission script."""
+    if script_name.strip() == "saketh_servo.py":
+        return SERVO_MISSION_FLAG_SPEC
+    return MISSION_FLAG_SPEC
 
 
 def build_flag_args(

@@ -826,9 +826,17 @@ class GroundLauncherApp:
         self._scout_flags: Dict[str, Any] = {
             flag: val for flag, _k, en, val, _h in rc.SCOUT_FLAG_SPEC if en and val != ""
         }
-        self._mission_flags: Dict[str, Any] = {
-            flag: val for flag, _k, en, val, _h in rc.MISSION_FLAG_SPEC if en and val != ""
+        self._mission_flags_by_script: Dict[str, Dict[str, Any]] = {
+            script: {
+                flag: val
+                for flag, _k, en, val, _h in rc.get_mission_flag_spec(script)
+                if en and val != ""
+            }
+            for script in rc.MISSION_SCRIPTS
         }
+        self._mission_flags: Dict[str, Any] = self._mission_flags_by_script[
+            rc.DEFAULT_MISSION_SCRIPT
+        ]
 
         self._build_ui()
         self._refresh_ports()
@@ -953,8 +961,10 @@ class GroundLauncherApp:
         )
         self.stop_scout_btn.pack(side="left", expand=True, fill="x", padx=(4, 0))
 
-        # Card 2: Mission (saketh.py / saketh2.py)
-        mission_card = ttk.LabelFrame(ctrl_frame, text="2. Person-Detect Mission (saketh.py / saketh2.py)")
+        # Card 2: Mission (saketh.py / saketh2.py / saketh_servo.py)
+        mission_card = ttk.LabelFrame(
+            ctrl_frame, text="2. Mission (saketh.py / saketh2.py / saketh_servo.py)"
+        )
         mission_card.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
 
         mission_top = ttk.Frame(mission_card)
@@ -973,12 +983,12 @@ class GroundLauncherApp:
             script_frame,
             textvariable=self.mission_script_var,
             values=list(rc.MISSION_SCRIPTS),
-            width=12,
+            width=16,
             state="readonly",
         )
         self.mission_script_combo.pack(side="left")
         self.mission_script_combo.bind(
-            "<<ComboboxSelected>>", lambda _e: self._update_cmd_previews()
+            "<<ComboboxSelected>>", lambda _e: self._on_mission_script_changed()
         )
 
         # Quick Mission Controls: --kml, Upload KML, --delay, --dry-run
@@ -1052,7 +1062,9 @@ class GroundLauncherApp:
             command=lambda: self._clear_widget(self.scout_log_text),
         ).pack(anchor="e", padx=6, pady=(0, 4))
 
-        mission_log_frame = ttk.LabelFrame(terms_frame, text="Person-Detect Mission Output (saketh.py / saketh2.py)")
+        mission_log_frame = ttk.LabelFrame(
+            terms_frame, text="Mission Output (saketh.py / saketh2.py / saketh_servo.py)"
+        )
         mission_log_frame.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
         self.mission_log_text = scrolledtext.ScrolledText(
             mission_log_frame, wrap="word", font=("Consolas", 9), height=12,
@@ -1199,19 +1211,56 @@ class GroundLauncherApp:
             _apply,
         )
 
+    def _current_mission_script(self) -> str:
+        return self.mission_script_var.get().strip() or rc.DEFAULT_MISSION_SCRIPT
+
+    def _on_mission_script_changed(self) -> None:
+        script_name = self._current_mission_script()
+        target_flags = self._mission_flags_by_script.setdefault(
+            script_name,
+            {
+                flag: val
+                for flag, _k, en, val, _h in rc.get_mission_flag_spec(script_name)
+                if en and val != ""
+            },
+        )
+        # Preserve quick-control selections across script switches
+        kml = self.kml_var.get().strip()
+        if kml:
+            target_flags["--kml"] = kml
+        else:
+            target_flags.pop("--kml", None)
+
+        delay = self.delay_var.get().strip()
+        if delay:
+            target_flags["--delay"] = delay
+        else:
+            target_flags.pop("--delay", None)
+
+        if self.dry_run_var.get():
+            target_flags["--dry-run"] = True
+        else:
+            target_flags.pop("--dry-run", None)
+
+        self._mission_flags = target_flags
+        self._update_cmd_previews()
+
     def _edit_mission_flags(self) -> None:
+        script_name = self._current_mission_script()
+        spec = rc.get_mission_flag_spec(script_name)
+
         def _apply(new_flags: Dict[str, Any]) -> None:
+            self._mission_flags_by_script[script_name] = new_flags
             self._mission_flags = new_flags
             self.kml_var.set(str(new_flags.get("--kml", "")))
             self.delay_var.set(str(new_flags.get("--delay", "")))
             self.dry_run_var.set(bool(new_flags.get("--dry-run", False)))
             self._update_cmd_previews()
 
-        script_name = self.mission_script_var.get().strip() or rc.DEFAULT_MISSION_SCRIPT
         FlagEditorDialog(
             self.root,
-            f"Person-Detect Mission Flags ({script_name})",
-            rc.MISSION_FLAG_SPEC,
+            f"Mission Flags ({script_name})",
+            spec,
             self._mission_flags,
             _apply,
         )
@@ -1239,15 +1288,16 @@ class GroundLauncherApp:
         self._update_cmd_previews()
 
     def _update_cmd_previews(self) -> None:
+        script_name = self._current_mission_script()
+        mission_spec = rc.get_mission_flag_spec(script_name)
         try:
             scout_args = rc.build_flag_args(rc.SCOUT_FLAG_SPEC, self._scout_flags)
         except Exception as exc:
             scout_args = [f"<invalid: {exc}>"]
         try:
-            mission_args = rc.build_flag_args(rc.MISSION_FLAG_SPEC, self._mission_flags)
+            mission_args = rc.build_flag_args(mission_spec, self._mission_flags)
         except Exception as exc:
             mission_args = [f"<invalid: {exc}>"]
-        script_name = self.mission_script_var.get().strip() or rc.DEFAULT_MISSION_SCRIPT
         self.scout_preview_lbl.configure(
             text="Cmd: pi_scout_runner.py " + " ".join(scout_args)
         )
@@ -1282,15 +1332,16 @@ class GroundLauncherApp:
     def _start_mission(self) -> None:
         if not self.bridge:
             return
+        script_name = self._current_mission_script()
+        mission_spec = rc.get_mission_flag_spec(script_name)
         try:
-            rc.build_flag_args(rc.MISSION_FLAG_SPEC, self._mission_flags)
+            rc.build_flag_args(mission_spec, self._mission_flags)
         except ValueError as exc:
             self._set_note(f"[Mission] Invalid flag value: {exc}")
             return
         if "--kml" not in self._mission_flags:
             self._set_note("[Mission] --kml is required before starting mission.")
             return
-        script_name = self.mission_script_var.get().strip() or rc.DEFAULT_MISSION_SCRIPT
         payload_args = dict(self._mission_flags)
         payload_args["script"] = script_name
         self._set_note(f"Sending START_MISSION ({script_name})...")

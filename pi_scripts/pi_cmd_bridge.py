@@ -652,6 +652,7 @@ class PiCommandBridge:
                     legacy_arg_key="--kml",
                     allowed_scripts=rc.MISSION_SCRIPTS,
                     script_dir=self.mission.cwd,
+                    spec_resolver=rc.get_mission_flag_spec,
                 )
             except ValueError as exc:
                 ok, note = False, str(exc)
@@ -680,6 +681,7 @@ class PiCommandBridge:
         legacy_arg_key: Optional[str] = None,
         allowed_scripts: Optional[Tuple[str, ...]] = None,
         script_dir: Optional[str] = None,
+        spec_resolver: Optional[Callable[[str], list]] = None,
     ) -> list[str]:
         """Resolve dynamic CLI flags from staged/inline JSON or fall back to defaults."""
         args_dict: Optional[dict] = None
@@ -695,6 +697,7 @@ class PiCommandBridge:
 
         if args_dict is not None:
             resolved_base = list(base_cmd)
+            active_spec = spec
             if allowed_scripts and "script" in args_dict:
                 script_name = str(args_dict["script"]).strip()
                 if script_name not in allowed_scripts:
@@ -705,8 +708,10 @@ class PiCommandBridge:
                     if token in allowed_scripts:
                         resolved_base[i] = script_name
                         break
+                if spec_resolver is not None:
+                    active_spec = spec_resolver(script_name)
             return resolved_base + rc.build_flag_args(
-                spec, args_dict, path_resolver=self._resolve_kml_path
+                active_spec, args_dict, path_resolver=self._resolve_kml_path
             )
 
         cmd = list(fallback_cmd)
