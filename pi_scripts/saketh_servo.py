@@ -6,11 +6,12 @@ Pi (or via pi_cmd_bridge.py), loads waypoints from a local .kml file, and
 triggers one servo channel per waypoint in sequence:
 
   1. Pre-arm checks (GPS 3D fix, satellites, HDOP, battery) -> store takeoff GPS
-  2. Switch to GUIDED -> ARM -> Takeoff to --alt
-  3. Navigate through all KML waypoints in order:
-       - At WP 1 -> trigger servo channel 1 (default ch 9 / AUX1)
-       - At WP 2 -> trigger servo channel 2 (default ch 10 / AUX2)
-       - ... up to the configured --servo-channels list
+  2. Set active servos to CLOSED (default 900 us) -> GUIDED -> ARM -> Takeoff
+  3. Navigate through all KML waypoints in order, toggling active servos
+     sequentially (default 9,10,11,12,13 minus any --ignore-servos, wrapping
+     around round-robin if there are more waypoints than active servos):
+       - Start at 900 us (closed) -> switch to 1600 us (open) on first pass
+       - Toggle 900 <-> 1600 on subsequent passes if wrapped around
   4. Return to the stored takeoff (launch) coordinate (or --land if given) and LAND
 
 Dry-run mode (--dry-run):
@@ -102,7 +103,7 @@ def parse_lat_lon(text: str) -> Tuple[float, float]:
     return lat, lon
 
 
-def parse_servo_channels(text: str) -> List[int]:
+def parse_servo_channels(text: str, allow_empty: bool = False) -> List[int]:
     """Parse comma-separated servo channel numbers like '9,10,11,12,13'."""
     channels: List[int] = []
     for raw in text.split(","):
@@ -113,9 +114,15 @@ def parse_servo_channels(text: str) -> List[int]:
         if not (1 <= ch <= 16):
             raise ValueError(f"Servo channel {ch} out of valid MAVLink range [1..16]")
         channels.append(ch)
-    if not channels:
+    if not channels and not allow_empty:
         raise ValueError("At least one servo channel must be specified in --servo-channels")
     return channels
+
+
+def resolve_active_servos(channels: List[int], ignore_channels: List[int]) -> List[int]:
+    """Return ordered servo channels excluding any channels in ignore_channels."""
+    ignore_set = set(ignore_channels)
+    return [ch for ch in channels if ch not in ignore_set]
 
 
 def parse_kml(kml_path: str, default_alt_m: float, use_kml_alt: bool = False) -> List[Waypoint]:
@@ -646,20 +653,26 @@ def run_servo_dry_run(mav: MavClient, args: argparse.Namespace, channels: List[i
     return 1
 
 
-def hover_and_trigger_servo(
+def hover_and_toggle_servo(
     mav: MavClient,
     wp: Waypoint,
     wp_num: int,
     ch: int,
+    current_pwm: int,
     open_pwm: int,
     close_pwm: int,
     hold_s: float,
     reclose: bool,
     guided_lost: int,
-) -> Tuple[bool, int]:
-    """Trigger servo channel `ch` while holding position at `wp` for `hold_s` seconds."""
-    print(f"[servo] WP {wp_num}: triggering ch {ch} -> OPEN ({open_pwm} us)...")
-    ack_ok, ack_res = mav.set_servo(ch, open_pwm, wait_ack=True, timeout=1.0)
+) -> Tuple[bool, int, int]:
+    """Toggle servo channel `ch` while holding position at `wp` for `hold_s` seconds.
+
+    Returns (ok, updated_guided_lost, resulting_pwm).
+    """
+    target_pwm = open_pwm if current_pwm == close_pwm else close_pwm
+    action_label = "OPEN" if target_pwm == open_pwm else "CLOSE"
+    print(f"[servo] WP {wp_num}: toggling ch {ch} ({current_pwm} -> {target_pwm} us, {action_label})...")
+    ack_ok, ack_res = mav.set_servo(ch, target_pwm, wait_ack=True, timeout=1.0)
     if ack_ok:
         print(f"[servo] WP {wp_num}: ch {ch} ACK={mav_result_name(ack_res)}")
     else:
@@ -671,7 +684,7 @@ def hover_and_trigger_servo(
         tlm = mav.snapshot()
         ok, guided_lost = check_guided_and_armed(tlm, guided_lost)
         if not ok:
-            return False, guided_lost
+            return False, guided_lost, target_pwm
         mav.goto(wp.lat, wp.lon, wp.alt)
         time.sleep(0.1)
 
@@ -680,19 +693,21 @@ def hover_and_trigger_servo(
     if raw is not None:
         print(f"[servo] WP {wp_num}: ch {ch} SERVO_OUTPUT_RAW={raw} us")
 
-    if reclose:
+    final_pwm = target_pwm
+    if reclose and target_pwm != close_pwm:
         print(f"[servo] WP {wp_num}: re-closing ch {ch} -> CLOSE ({close_pwm} us)")
         mav.set_servo(ch, close_pwm, wait_ack=True, timeout=1.0)
+        final_pwm = close_pwm
         reclose_end = time.time() + 0.4
         while time.time() < reclose_end:
             tlm = mav.snapshot()
             ok, guided_lost = check_guided_and_armed(tlm, guided_lost)
             if not ok:
-                return False, guided_lost
+                return False, guided_lost, final_pwm
             mav.goto(wp.lat, wp.lon, wp.alt)
             time.sleep(0.1)
 
-    return True, guided_lost
+    return True, guided_lost, final_pwm
 
 
 def run_mission(args: argparse.Namespace) -> int:
@@ -702,9 +717,23 @@ def run_mission(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        servo_channels = parse_servo_channels(args.servo_channels)
+        all_channels = parse_servo_channels(args.servo_channels, allow_empty=False)
     except ValueError as exc:
         print(f"[error] Invalid --servo-channels: {exc}")
+        return 1
+
+    try:
+        ignore_channels = parse_servo_channels(args.ignore_servos, allow_empty=True)
+    except ValueError as exc:
+        print(f"[error] Invalid --ignore-servos: {exc}")
+        return 1
+
+    servo_channels = resolve_active_servos(all_channels, ignore_channels)
+    if not servo_channels:
+        print(
+            f"[error] No active servo channels left after ignoring {ignore_channels} "
+            f"from {all_channels}."
+        )
         return 1
 
     for name, pwm in (("--servo-open-pwm", args.servo_open_pwm), ("--servo-close-pwm", args.servo_close_pwm)):
@@ -731,8 +760,9 @@ def run_mission(args: argparse.Namespace) -> int:
         land_pt = launch_pt
 
     explore_wps = list(waypoints)
+    init_close = not args.no_servo_init_close
 
-    # Print mission summary
+    # Print mission summary (previewing round-robin toggle sequence)
     print("=" * 60)
     print("  STANDALONE SERVO-DROP WAYPOINT MISSION")
     print("=" * 60)
@@ -740,17 +770,22 @@ def run_mission(args: argparse.Namespace) -> int:
     print(f"  Cruise alt     : {args.alt:.1f} m")
     print(f"  Accept radius  : {args.accept_radius:.1f} m")
     print(f"  Launch coord   : {launch_pt if launch_pt else 'Current GPS position (captured at takeoff)'}")
-    print(f"  Servo channels : {servo_channels}")
-    print(f"  Servo Open PWM : {args.servo_open_pwm} us | Close PWM : {args.servo_close_pwm} us")
-    print(f"  Servo Hold     : {args.servo_hold:.1f} s | InitClose={args.servo_init_close} | Reclose={args.servo_reclose}")
+    print(f"  All servos     : {all_channels}")
+    print(f"  Ignored servos : {ignore_channels if ignore_channels else 'None'}")
+    print(f"  Active servos  : {servo_channels}")
+    print(f"  Servo Close PWM: {args.servo_close_pwm} us | Open PWM : {args.servo_open_pwm} us")
+    print(f"  Servo Hold     : {args.servo_hold:.1f} s | InitClose={init_close} | Reclose={args.servo_reclose}")
     print(f"  Explore WPs    : {len(explore_wps)}")
-    for i, wp in enumerate(explore_wps, 1):
-        ch_txt = f"Servo ch {servo_channels[i - 1]}" if i <= len(servo_channels) else "No servo (fly-through)"
-        print(f"    WP {i:2d}: lat={wp.lat:.7f}, lon={wp.lon:.7f}, alt={wp.alt:.1f}m -> {ch_txt}")
-    if len(explore_wps) > len(servo_channels):
+    preview_state = {ch: args.servo_close_pwm for ch in servo_channels}
+    for i, wp in enumerate(explore_wps):
+        ch = servo_channels[i % len(servo_channels)]
+        cur = preview_state[ch]
+        nxt = args.servo_open_pwm if cur == args.servo_close_pwm else args.servo_close_pwm
+        preview_state[ch] = args.servo_close_pwm if args.servo_reclose else nxt
+        wrap_note = " (wrap)" if i >= len(servo_channels) else ""
         print(
-            f"  [warn] KML has {len(explore_wps)} waypoints but only {len(servo_channels)} servo channels; "
-            "extra waypoints will fly without dropping."
+            f"    WP {i + 1:2d}: lat={wp.lat:.7f}, lon={wp.lon:.7f}, alt={wp.alt:.1f}m "
+            f"-> ch {ch} ({cur}->{nxt}us){wrap_note}"
         )
     if land_pt is not None:
         print(f"  Land coord     : lat={land_pt[0]:.7f}, lon={land_pt[1]:.7f} (--land)")
@@ -780,6 +815,8 @@ def run_mission(args: argparse.Namespace) -> int:
         )
 
         if args.dry_run:
+            if ignore_channels:
+                print(f"[dry-run] Ignoring servo channel(s): {ignore_channels}")
             rc_code = run_servo_dry_run(mav, args, servo_channels)
             return rc_code
 
@@ -872,14 +909,14 @@ def run_mission(args: argparse.Namespace) -> int:
                 print(f"[error] Waypoint {i} is {d:.0f}m away (> max {args.max_wp_dist:.0f}m). Aborting.")
                 return 1
 
-        # Optional pre-arm servo lock
-        if args.servo_init_close:
-            print(f"[servo] Locking all servo channels {servo_channels} to {args.servo_close_pwm} us...")
+        # Pre-arm servo lock (active servos start at --servo-close-pwm, default 900us)
+        if init_close:
+            print(f"[servo] Closing active servo channels {servo_channels} to {args.servo_close_pwm} us...")
             for ch in servo_channels:
                 ok, res = mav.set_servo(ch, args.servo_close_pwm, wait_ack=True, timeout=1.0)
                 print(f"  ch {ch} -> {args.servo_close_pwm}us (ACK={mav_result_name(res)})")
                 if not ok:
-                    print(f"[error] Failed to lock servo ch {ch} before flight. Aborting.")
+                    print(f"[error] Failed to close servo ch {ch} before flight. Aborting.")
                     return 1
                 time.sleep(0.2)
 
@@ -964,7 +1001,8 @@ def run_mission(args: argparse.Namespace) -> int:
                         break
                     time.sleep(0.1)
 
-        # 7. Navigate waypoints and trigger one servo at each waypoint
+        # 7. Navigate waypoints and toggle one active servo at each waypoint (round-robin)
+        servo_state: Dict[int, int] = {ch: args.servo_close_pwm for ch in servo_channels}
         wp_idx = 0
         dwell_until = 0.0
         last_log = 0.0
@@ -994,23 +1032,22 @@ def run_mission(args: argparse.Namespace) -> int:
                     print(f"[mission] Reached WP {wp_idx + 1} -> stabilizing {args.dwell:.1f}s before drop")
                 elif dwell_until == 0.0 or time.time() >= dwell_until:
                     dwell_until = 0.0
-                    if wp_idx < len(servo_channels):
-                        ch = servo_channels[wp_idx]
-                        ok, guided_lost = hover_and_trigger_servo(
-                            mav=mav,
-                            wp=wp,
-                            wp_num=wp_idx + 1,
-                            ch=ch,
-                            open_pwm=args.servo_open_pwm,
-                            close_pwm=args.servo_close_pwm,
-                            hold_s=args.servo_hold,
-                            reclose=args.servo_reclose,
-                            guided_lost=guided_lost,
-                        )
-                        if not ok:
-                            return 1
-                    else:
-                        print(f"[servo] WP {wp_idx + 1}: no servo channel assigned -> skipping drop")
+                    ch = servo_channels[wp_idx % len(servo_channels)]
+                    ok, guided_lost, new_pwm = hover_and_toggle_servo(
+                        mav=mav,
+                        wp=wp,
+                        wp_num=wp_idx + 1,
+                        ch=ch,
+                        current_pwm=servo_state[ch],
+                        open_pwm=args.servo_open_pwm,
+                        close_pwm=args.servo_close_pwm,
+                        hold_s=args.servo_hold,
+                        reclose=args.servo_reclose,
+                        guided_lost=guided_lost,
+                    )
+                    servo_state[ch] = new_pwm
+                    if not ok:
+                        return 1
                     wp_idx += 1
             else:
                 if dwell_until > 0.0 and d > args.accept_radius * 1.5:
@@ -1120,30 +1157,35 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--servo-channels",
         default="9,10,11,12,13",
-        help="Comma-separated servo output channels for WP 1..N (default 9,10,11,12,13)",
+        help="Comma-separated servo output channels in drop order (default 9,10,11,12,13)",
+    )
+    p.add_argument(
+        "--ignore-servos",
+        default="",
+        help="Comma-separated servo channels to ignore/skip (e.g. 12,13)",
     )
     p.add_argument(
         "--servo-open-pwm",
         type=int,
-        default=900,
-        help="PWM in microseconds to OPEN/drop payload (default 900)",
+        default=1600,
+        help="PWM in microseconds to OPEN/drop payload (default 1600)",
     )
     p.add_argument(
         "--servo-close-pwm",
         type=int,
-        default=1900,
-        help="PWM in microseconds for CLOSED/locked position (default 1900)",
+        default=900,
+        help="PWM in microseconds for CLOSED/locked position (default 900)",
     )
     p.add_argument(
         "--servo-hold",
         type=float,
         default=2.0,
-        help="Seconds to hover at WP after triggering servo open (default 2.0)",
+        help="Seconds to hover at WP after toggling servo (default 2.0)",
     )
     p.add_argument(
-        "--servo-init-close",
+        "--no-servo-init-close",
         action="store_true",
-        help="Set all servo channels to --servo-close-pwm before arming",
+        help="Skip setting active servos to --servo-close-pwm (900us) before arming",
     )
     p.add_argument(
         "--servo-reclose",
