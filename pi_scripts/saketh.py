@@ -37,6 +37,7 @@ import argparse
 import json
 import math
 import os
+import signal
 import socket
 import sys
 import threading
@@ -184,7 +185,7 @@ class VisionClient:
         threading.Thread(target=self.send_cmd_sync, args=("start",), daemon=True).start()
 
     def stop(self) -> None:
-        threading.Thread(target=self.send_cmd_sync, args=("stop",), daemon=True).start()
+        self.send_cmd_sync("stop")
 
     def poll_if_due(self, interval_s: float = 0.5) -> None:
         now = time.time()
@@ -451,6 +452,9 @@ class MavClient:
 
 def check_guided_and_armed(tlm: Telemetry, guided_lost_count: int) -> Tuple[bool, int]:
     """Return (ok_to_continue, updated_guided_lost_count)."""
+    if tlm.last_heartbeat > 0 and (time.time() - tlm.last_heartbeat) > 5.0:
+        print("[abort] FC heartbeat lost (>5s) -> stopping autonomy.")
+        return False, guided_lost_count
     if not tlm.armed:
         print("[abort] Vehicle disarmed -> stopping autonomy.")
         return False, guided_lost_count
@@ -508,54 +512,62 @@ def run_mission(args: argparse.Namespace) -> int:
     print("=" * 60)
 
     # 2. Connect to flight controller & check vision service
-    mav = MavClient(args.conn, baud=args.baud)
-    if not mav.wait_heartbeat(timeout=30.0):
-        print("[error] No MAVLink heartbeat received. Check connection and try again.")
-        return 1
-    mav.start()
+    def _handle_sigterm(_signum, _frame) -> None:
+        raise KeyboardInterrupt
 
-    vision = VisionClient(args.vision_port)
-    if vision.send_cmd_sync("status"):
-        print(f"[vision] Connected to pi_scout_runner on UDP 127.0.0.1:{args.vision_port}")
-    else:
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGTERM, _handle_sigterm)
+
+    mav = MavClient(args.conn, baud=args.baud)
+    vision: Optional[VisionClient] = None
+    try:
+        if not mav.wait_heartbeat(timeout=30.0):
+            print("[error] No MAVLink heartbeat received. Check connection and try again.")
+            return 1
+        mav.start()
+
+        vision = VisionClient(args.vision_port)
+        if vision.send_cmd_sync("status"):
+            print(f"[vision] Connected to pi_scout_runner on UDP 127.0.0.1:{args.vision_port}")
+        else:
+            print(
+                f"[warn] pi_scout_runner not responding on UDP 127.0.0.1:{args.vision_port}. "
+                "Make sure pi_scout_runner.py is running if you want human detection!"
+            )
+
+        # Wait briefly for telemetry to populate
+        time.sleep(1.0)
+        tlm = mav.snapshot()
         print(
-            f"[warn] pi_scout_runner not responding on UDP 127.0.0.1:{args.vision_port}. "
-            "Make sure pi_scout_runner.py is running if you want human detection!"
+            f"[tlm] GPS fix={tlm.fix_type}, sats={tlm.satellites}, hdop={tlm.hdop:.2f}, "
+            f"batt={tlm.battery_remaining}%, mode={tlm.mode}, armed={tlm.armed}"
         )
 
-    # Wait briefly for telemetry to populate
-    time.sleep(1.0)
-    tlm = mav.snapshot()
-    print(
-        f"[tlm] GPS fix={tlm.fix_type}, sats={tlm.satellites}, hdop={tlm.hdop:.2f}, "
-        f"batt={tlm.battery_remaining}%, mode={tlm.mode}, armed={tlm.armed}"
-    )
-
-    if args.dry_run:
-        print("[dry-run] Checks complete. Exiting without arming or countdown.")
-        mav.stop()
-        return 0
-
-    # 3. 10-second launch countdown (Ctrl+C aborts safely)
-    if args.delay > 0:
-        print(f"\n[countdown] Starting sequence in {args.delay} seconds (Ctrl+C to abort)...")
-        try:
-            for sec in range(args.delay, 0, -1):
-                print(f"  T-{sec:2d}s ...", flush=True)
-                time.sleep(1.0)
-        except KeyboardInterrupt:
-            print("\n[abort] Countdown cancelled by operator.")
-            mav.stop()
+        if args.dry_run:
+            print("[dry-run] Checks complete. Exiting without arming or countdown.")
             return 0
 
-    print("\n[launch] LAUNCH SEQUENCE STARTED")
+        # 3. 10-second launch countdown (Ctrl+C aborts safely)
+        if args.delay > 0:
+            print(f"\n[countdown] Starting sequence in {args.delay} seconds (Ctrl+C to abort)...")
+            try:
+                for sec in range(args.delay, 0, -1):
+                    print(f"  T-{sec:2d}s ...", flush=True)
+                    time.sleep(1.0)
+            except KeyboardInterrupt:
+                print("\n[abort] Countdown cancelled by operator.")
+                return 0
 
-    try:
+        print("\n[launch] LAUNCH SEQUENCE STARTED")
+
         # 4. Pre-arm checks
         print("[prearm] Waiting for valid GPS 3D fix...")
         last_stream_req = time.time()
         while True:
             tlm = mav.snapshot()
+            if tlm.last_heartbeat > 0 and (time.time() - tlm.last_heartbeat) > 5.0:
+                print("[error] FC heartbeat lost while waiting for GPS. Aborting.")
+                return 1
             if (
                 tlm.fix_type >= 3
                 and tlm.satellites >= args.min_sats
@@ -829,26 +841,47 @@ def run_mission(args: argparse.Namespace) -> int:
         print("[land] Arrived at landing point -> commanding LAND")
         mav.land()
         saw_land = False
+        land_start = time.time()
+        land_timeout_s = max(90.0, land_wp.alt / 0.3 + 30.0)
+        last_land_log = 0.0
         while True:
             tlm = mav.snapshot()
+            now = time.time()
             mode_upper = tlm.mode.upper()
             if mode_upper == "LAND":
                 saw_land = True
             elif saw_land and mode_upper:
                 print(f"[land] Mode changed to {tlm.mode} (pilot override); exiting.")
                 break
+            elif mode_upper and mode_upper not in ("GUIDED", "LAND") and (now - land_start) >= 1.0:
+                print(f"[land] Mode is {tlm.mode} (pilot override); exiting.")
+                break
             if not tlm.armed:
                 print("[land] Touchdown & disarmed! Mission complete.")
                 break
+            if tlm.last_heartbeat > 0 and (now - tlm.last_heartbeat) > 5.0:
+                print("[land] FC heartbeat lost during landing; exiting cleanly.")
+                break
+            if (now - land_start) >= land_timeout_s:
+                print(f"[land] Landing wait timeout ({land_timeout_s:.0f}s) reached; exiting cleanly.")
+                break
+            if now - last_land_log >= 2.0:
+                last_land_log = now
+                print(
+                    f"[land] Landing: alt={tlm.rel_alt:.1f}m | "
+                    f"mode={tlm.mode or '?'} | armed={tlm.armed}"
+                )
             time.sleep(0.3)
 
         return 0
 
     except KeyboardInterrupt:
-        print("\n[abort] Ctrl+C received! Stopping setpoint streaming (vehicle stays in current mode).")
+        print("\n[abort] Ctrl+C / stop received! Stopping setpoint streaming (vehicle stays in current mode).")
         return 130
     finally:
-        vision.stop()
+        signal.signal(signal.SIGTERM, prev_sigterm)
+        if vision is not None:
+            vision.stop()
         mav.stop()
 
 

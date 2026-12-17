@@ -15,9 +15,11 @@ Streams stdout/stderr lines and process status back to the Ground Station.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import queue
+import re
 import shlex
 import signal
 import socket
@@ -26,7 +28,7 @@ import sys
 import threading
 import time
 import zlib
-from typing import Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional, Tuple
 
 os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil
@@ -35,6 +37,170 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import remote_cmd_codec as rc  # noqa: E402
 
 DIALECT = "ardupilotmega"
+
+STALE_FLIGHT_SCRIPTS = (
+    "saketh.py",
+    "saketh2.py",
+    "saketh_servo.py",
+    "yaw_takeoff.py",
+    "guided.py",
+)
+_EXIT_CODE_RE = re.compile(r"\[.+? exited with code (-?\d+)\]")
+
+
+def _is_udp_port_in_use(port: int, host: str = "127.0.0.1") -> bool:
+    """Return True if a UDP socket is already bound to (host, port)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.bind((host, port))
+        return False
+    except OSError as exc:
+        in_use_errnos = {errno.EADDRINUSE}
+        if hasattr(errno, "WSAEADDRINUSE"):
+            in_use_errnos.add(errno.WSAEADDRINUSE)
+        return exc.errno in in_use_errnos or getattr(exc, "winerror", None) == 10048
+    finally:
+        sock.close()
+
+
+def _extract_udp_port(cmd: list[str], default_port: int = 14552) -> Optional[int]:
+    """Extract local UDP bind port from a command's --conn udpin:host:port argument."""
+    conn = ""
+    if "--conn" in cmd:
+        idx = cmd.index("--conn")
+        if idx + 1 < len(cmd):
+            conn = cmd[idx + 1].strip()
+    if not conn:
+        return default_port
+    if conn.startswith(("udpin:", "udp:")):
+        tail = conn.rsplit(":", 1)[-1]
+        if tail.isdigit():
+            return int(tail)
+    return None
+
+
+def _proc_children_map() -> Dict[int, list[int]]:
+    """Build {ppid: [pid, ...]} map from Linux /proc."""
+    children: Dict[int, list[int]] = {}
+    if os.name != "posix" or not os.path.isdir("/proc"):
+        return children
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace") as f:
+                stat_txt = f.read()
+            rparen = stat_txt.rfind(")")
+            if rparen == -1:
+                continue
+            fields = stat_txt[rparen + 2 :].split()
+            if len(fields) < 2:
+                continue
+            ppid = int(fields[1])
+            children.setdefault(ppid, []).append(pid)
+        except Exception:
+            continue
+    return children
+
+
+def _descendant_pids(root_pid: int, include_root: bool = False) -> list[int]:
+    """Return descendant PIDs in bottom-up order (leaves first)."""
+    if root_pid <= 0 or os.name != "posix":
+        return []
+    cmap = _proc_children_map()
+    levels: list[int] = []
+    queue_pids = [root_pid]
+    seen = {root_pid}
+    while queue_pids:
+        cur = queue_pids.pop(0)
+        for child in cmap.get(cur, ()):
+            if child not in seen:
+                seen.add(child)
+                levels.append(child)
+                queue_pids.append(child)
+    levels.reverse()
+    if include_root:
+        levels.append(root_pid)
+    return levels
+
+
+def _read_cmdline(pid: int) -> list[str]:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            raw = f.read()
+        if not raw:
+            return []
+        return [part.decode("utf-8", errors="replace") for part in raw.split(b"\x00") if part]
+    except Exception:
+        return []
+
+
+def _find_stale_flight_pids() -> list[int]:
+    """Find orphaned python flight scripts that may still hold UDP 14552."""
+    if os.name != "posix" or not os.path.isdir("/proc"):
+        return []
+    self_pid = os.getpid()
+    found: list[int] = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid == self_pid:
+            continue
+        argv = _read_cmdline(pid)
+        if not argv:
+            continue
+        exe_base = os.path.basename(argv[0]).lower()
+        if not exe_base.startswith("python"):
+            continue
+        for arg in argv[1:]:
+            base = os.path.basename(arg)
+            if base in STALE_FLIGHT_SCRIPTS or arg.endswith("autonomy/main.py"):
+                found.append(pid)
+                break
+    return found
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _terminate_pids(
+    pids: list[int], sigint_wait: float = 2.0, sigterm_wait: float = 1.5
+) -> None:
+    """Escalate SIGINT -> SIGTERM -> SIGKILL across a list of POSIX PIDs."""
+    if os.name != "posix" or not pids:
+        return
+    live = [p for p in dict.fromkeys(pids) if p > 0 and p != os.getpid() and _pid_alive(p)]
+    if not live:
+        return
+
+    for sig, wait_s in (
+        (signal.SIGINT, sigint_wait),
+        (signal.SIGTERM, sigterm_wait),
+        (signal.SIGKILL, 0.5),
+    ):
+        for pid in live:
+            try:
+                os.kill(pid, sig)
+            except (ProcessLookupError, PermissionError):
+                pass
+        deadline = time.time() + wait_s
+        while time.time() < deadline:
+            live = [p for p in live if _pid_alive(p)]
+            if not live:
+                return
+            time.sleep(0.1)
+        live = [p for p in live if _pid_alive(p)]
+        if not live:
+            return
 
 
 class ManagedProcess:
@@ -65,21 +231,53 @@ class ManagedProcess:
         self._proc: Optional[subprocess.Popen] = None
         self._active_cmd: list[str] = list(cmd)
         self._stopping = False
+        self._stop_done = threading.Event()
+        self._stop_done.set()
+        self._tmux_pane_pid: Optional[int] = None
         self.last_exit_code: Optional[int] = None
 
     def _tmux_exists(self) -> bool:
         res = subprocess.run(
-            ["tmux", "has-session", "-t", self.tmux_session],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            ["tmux", "list-panes", "-t", self.tmux_session, "-F", "#{pane_dead} #{pane_pid}"],
+            capture_output=True,
+            text=True,
         )
-        return res.returncode == 0
+        if res.returncode != 0:
+            self._tmux_pane_pid = None
+            return False
+        alive_pid: Optional[int] = None
+        for line in res.stdout.splitlines():
+            parts = line.strip().split()
+            if not parts:
+                continue
+            if parts[0] == "0":
+                alive_pid = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
+                break
+        if alive_pid is None:
+            # Clean up dead session if user's ~/.tmux.conf sets remain-on-exit on
+            subprocess.run(
+                ["tmux", "kill-session", "-t", self.tmux_session],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self._tmux_pane_pid = None
+            return False
+        if alive_pid > 0:
+            self._tmux_pane_pid = alive_pid
+        return True
 
     def is_running(self) -> bool:
         if self.use_tmux:
             return self._tmux_exists()
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
+
+    def is_stopping(self) -> bool:
+        with self._lock:
+            return self._stopping
+
+    def wait_stopped(self, timeout: float = 5.0) -> bool:
+        return self._stop_done.wait(timeout=timeout)
 
     @staticmethod
     def _gui_env_overrides(run_cmd: list[str], base_env: Dict[str, str]) -> Dict[str, str]:
@@ -153,6 +351,12 @@ class ManagedProcess:
                 )
                 if res.returncode != 0:
                     return False, f"tmux failed: {res.stderr.strip() or res.returncode}"
+                subprocess.run(
+                    ["tmux", "set-option", "-t", self.tmux_session, "remain-on-exit", "off"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                self._tmux_exists()
                 self.last_exit_code = None
                 threading.Thread(
                     target=self._tmux_tail_loop, args=(log_path,), daemon=True
@@ -163,15 +367,17 @@ class ManagedProcess:
             env["PYTHONUNBUFFERED"] = "1"
             env.update(gui_env)
             try:
-                self._proc = subprocess.Popen(
-                    run_cmd,
-                    cwd=self.cwd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                    bufsize=1,
-                    env=env,
-                )
+                popen_kwargs: Dict[str, Any] = {
+                    "cwd": self.cwd,
+                    "stdout": subprocess.PIPE,
+                    "stderr": subprocess.STDOUT,
+                    "text": True,
+                    "bufsize": 1,
+                    "env": env,
+                }
+                if os.name == "posix":
+                    popen_kwargs["start_new_session"] = True
+                self._proc = subprocess.Popen(run_cmd, **popen_kwargs)
                 self.last_exit_code = None
             except Exception as exc:
                 self._proc = None
@@ -191,11 +397,14 @@ class ManagedProcess:
                 if not self._tmux_exists():
                     return False, f"{self.name} is not running"
                 proc = None
+                pane_pid = self._tmux_pane_pid
             else:
                 proc = self._proc
                 if proc is None or proc.poll() is not None:
                     return False, f"{self.name} is not running"
+                pane_pid = None
             self._stopping = True
+            self._stop_done.clear()
 
         try:
             if self._pre_stop_fn is not None:
@@ -205,54 +414,109 @@ class ManagedProcess:
                     self._enqueue_log(f"[bridge] pre-stop hook error for {self.name}: {exc}")
 
             if self.use_tmux:
+                # Cancel tmux copy-mode if active so C-c reaches the foreground script
+                subprocess.run(
+                    ["tmux", "send-keys", "-t", self.tmux_session, "-X", "cancel"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
                 subprocess.run(
                     ["tmux", "send-keys", "-t", self.tmux_session, "C-c"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+                if pane_pid:
+                    for cpid in _descendant_pids(pane_pid):
+                        argv = _read_cmdline(cpid)
+                        if argv and os.path.basename(argv[0]).lower().startswith("python"):
+                            try:
+                                os.kill(cpid, signal.SIGINT)
+                            except (ProcessLookupError, PermissionError):
+                                pass
                 deadline = time.time() + graceful_timeout
                 while time.time() < deadline:
                     if not self._tmux_exists():
                         return True, f"Stopped {self.name} (tmux '{self.tmux_session}')"
                     time.sleep(0.2)
+                # Terminate pane descendants before killing tmux session so no orphan keeps UDP ports open
+                if pane_pid:
+                    _terminate_pids(
+                        _descendant_pids(pane_pid, include_root=True),
+                        sigint_wait=0.5,
+                        sigterm_wait=1.5,
+                    )
                 subprocess.run(
                     ["tmux", "kill-session", "-t", self.tmux_session],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
+                self._tmux_pane_pid = None
                 return True, f"Killed tmux '{self.tmux_session}' after timeout"
 
             assert proc is not None
             # Send SIGINT first so saketh.py / pi_scout_runner.py clean up safely
             # (flush VideoWriter, stop camera/MAVLink) without corrupting MP4s.
-            sig = signal.SIGINT if os.name == "posix" else signal.CTRL_C_EVENT
-            proc.send_signal(sig)
+            if os.name == "posix":
+                try:
+                    os.killpg(proc.pid, signal.SIGINT)
+                except (ProcessLookupError, PermissionError):
+                    proc.send_signal(signal.SIGINT)
+            else:
+                proc.send_signal(signal.CTRL_C_EVENT)
             try:
                 proc.wait(timeout=graceful_timeout)
             except subprocess.TimeoutExpired:
-                proc.terminate()
+                if os.name == "posix":
+                    try:
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    except (ProcessLookupError, PermissionError):
+                        proc.terminate()
+                else:
+                    proc.terminate()
                 try:
                     proc.wait(timeout=3.0)
                 except subprocess.TimeoutExpired:
-                    proc.kill()
+                    if os.name == "posix":
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            proc.kill()
+                    else:
+                        proc.kill()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        pass
         except Exception as exc:
             return False, f"Error stopping {self.name}: {exc}"
         finally:
             with self._lock:
                 self._stopping = False
+            self._stop_done.set()
 
         return True, f"Stopped {self.name}"
 
-    def stop_async(self, graceful_timeout: float = 15.0) -> Tuple[bool, str]:
+    def stop_async(
+        self,
+        graceful_timeout: float = 15.0,
+        post_stop_fn: Optional[Callable[[], None]] = None,
+    ) -> Tuple[bool, str]:
         """Trigger graceful stop in a background thread so TUNNEL ACK returns immediately."""
         if not self.is_running():
             return False, f"{self.name} is not running"
         with self._lock:
             if self._stopping:
                 return True, f"{self.name} is already stopping..."
-        threading.Thread(
-            target=self.stop, args=(graceful_timeout,), daemon=True
-        ).start()
+
+        def _runner() -> None:
+            self.stop(graceful_timeout)
+            if post_stop_fn is not None:
+                try:
+                    post_stop_fn()
+                except Exception as exc:
+                    self._enqueue_log(f"[bridge] post-stop cleanup error: {exc}")
+
+        threading.Thread(target=_runner, daemon=True).start()
         return True, f"Stopping {self.name}..."
 
     def _enqueue_log(self, text: str) -> None:
@@ -282,6 +546,12 @@ class ManagedProcess:
                     offset = f.tell()
                 if chunk:
                     for line in chunk.splitlines():
+                        m = _EXIT_CODE_RE.search(line)
+                        if m:
+                            try:
+                                self.last_exit_code = int(m.group(1))
+                            except ValueError:
+                                pass
                         self._enqueue_log(line)
             except FileNotFoundError:
                 pass
@@ -289,6 +559,23 @@ class ManagedProcess:
                 self._enqueue_log(f"[tmux tail error] {exc}")
                 break
             if not alive:
+                # Brief grace to capture final flushed lines after pane exit
+                time.sleep(0.1)
+                try:
+                    with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+                        f.seek(offset)
+                        tail = f.read()
+                    if tail:
+                        for line in tail.splitlines():
+                            m = _EXIT_CODE_RE.search(line)
+                            if m:
+                                try:
+                                    self.last_exit_code = int(m.group(1))
+                                except ValueError:
+                                    pass
+                            self._enqueue_log(line)
+                except Exception:
+                    pass
                 break
             time.sleep(0.1)
         self._on_exit_cb()
@@ -657,10 +944,33 @@ class PiCommandBridge:
             except ValueError as exc:
                 ok, note = False, str(exc)
             else:
-                print(f"[bridge] Mission cmd: {' '.join(cmd)}")
-                ok, note = self.mission.start(cmd_override=cmd)
+                if self.mission.is_stopping():
+                    self.mission.wait_stopped(timeout=5.0)
+                if self.mission.is_running():
+                    ok, note = False, "saketh already running"
+                else:
+                    target_port = _extract_udp_port(cmd, default_port=14552)
+                    port_ok, port_note = self._ensure_mission_port_free(target_port)
+                    if not port_ok:
+                        ok, note = False, port_note
+                    else:
+                        print(f"[bridge] Mission cmd: {' '.join(cmd)}")
+                        ok, note = self.mission.start(cmd_override=cmd)
         elif cmd_id == rc.CMD_STOP_MISSION:
-            ok, note = self.mission.stop_async(graceful_timeout=15.0)
+            if self.mission.is_running():
+                target_port = _extract_udp_port(self.mission._active_cmd, default_port=14552)
+                ok, note = self.mission.stop_async(
+                    graceful_timeout=15.0,
+                    post_stop_fn=lambda p=target_port: self._cleanup_stale_mission(p),
+                )
+            elif self.mission.is_stopping():
+                ok, note = True, "saketh is already stopping..."
+            else:
+                cleaned, clean_note = self._cleanup_stale_mission(14552)
+                if cleaned:
+                    ok, note = True, clean_note
+                else:
+                    ok, note = False, clean_note or "saketh is not running"
         elif cmd_id == rc.CMD_GET_STATUS:
             ok, note = True, "Status"
         else:
@@ -669,6 +979,64 @@ class PiCommandBridge:
         print(f"[bridge] -> ok={ok}: {note}")
         self.send_tunnel(rc.make_ack(cmd_id, seq, ok, note))
         self.send_status()
+
+    def _cleanup_stale_mission(self, port: Optional[int] = 14552) -> Tuple[bool, str]:
+        """Clean up orphaned flight tmux session / scripts holding UDP port (e.g. 14552)."""
+        if os.name != "posix":
+            return False, ""
+        had_work = False
+
+        # 1. Kill any leftover 'flight' tmux session and its pane descendants
+        res = subprocess.run(
+            ["tmux", "list-panes", "-t", "flight", "-F", "#{pane_pid}"],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode == 0:
+            had_work = True
+            for line in res.stdout.splitlines():
+                tok = line.strip()
+                if tok.isdigit():
+                    _terminate_pids(
+                        _descendant_pids(int(tok), include_root=True),
+                        sigint_wait=1.0,
+                        sigterm_wait=1.0,
+                    )
+            subprocess.run(
+                ["tmux", "kill-session", "-t", "flight"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        # 2. Terminate orphaned python flight scripts if present or port is busy
+        port_busy = port is not None and _is_udp_port_in_use(port)
+        stale_pids = _find_stale_flight_pids()
+        if stale_pids:
+            had_work = True
+            _terminate_pids(stale_pids, sigint_wait=2.0, sigterm_wait=1.5)
+
+        if port is not None:
+            deadline = time.time() + 1.0
+            while time.time() < deadline and _is_udp_port_in_use(port):
+                time.sleep(0.1)
+            if _is_udp_port_in_use(port):
+                return False, f"UDP port {port} busy (stop autonomy.service)"
+
+        if had_work or port_busy:
+            return True, f"Cleaned stale flight process (port {port or 'free'} free)"
+        return False, ""
+
+    def _ensure_mission_port_free(self, port: Optional[int]) -> Tuple[bool, str]:
+        """Verify mission UDP port is free before launch, cleaning orphans if needed."""
+        if port is None:
+            return True, ""
+        if not _is_udp_port_in_use(port):
+            return True, ""
+        print(f"[bridge] UDP port {port} is busy; attempting stale flight cleanup...")
+        _, note = self._cleanup_stale_mission(port)
+        if _is_udp_port_in_use(port):
+            return False, note or f"UDP port {port} busy (stop autonomy.service)"
+        return True, ""
 
     def _build_start_cmd(
         self,
@@ -769,6 +1137,7 @@ class PiCommandBridge:
             signal.signal(signal.SIGTERM, prev_sigterm)
             if self.mission.is_running():
                 self.mission.stop()
+            self._cleanup_stale_mission(14552)
             if self.scout.is_running():
                 self.scout.stop()
 

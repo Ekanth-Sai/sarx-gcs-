@@ -1492,7 +1492,14 @@ class GroundLauncherApp:
             elif kind == "ack":
                 d = ev["data"]
                 tag = "OK" if d["ok"] else "ERR"
-                self._set_note(f"[Bridge {tag}] {d['note']}")
+                msg_line = f"[Bridge {tag}] {d['note']}"
+                self._set_note(msg_line)
+                if not d["ok"] and d["note"]:
+                    cid = d.get("cmd_id")
+                    if cid in (rc.CMD_START_SCOUT, rc.CMD_STOP_SCOUT):
+                        self._append_widget(self.scout_log_text, msg_line)
+                    elif cid in (rc.CMD_START_MISSION, rc.CMD_STOP_MISSION):
+                        self._append_widget(self.mission_log_text, msg_line)
             elif kind == "stats":
                 self.io_stats_lbl.configure(
                     text=f"MP UDP RX/TX: {ev['udp_rx']}/{ev['udp_tx']} B | Ser: {ev['ser_rx']}/{ev['ser_tx']} B"
