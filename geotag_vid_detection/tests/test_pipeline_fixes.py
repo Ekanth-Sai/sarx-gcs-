@@ -266,6 +266,101 @@ class TestPipelineFixes(unittest.TestCase):
             self.assertFalse(p.detecting)
             self.assertTrue(p._shutting_down)
 
+    def test_mavlink_ignores_comp0_and_gcs_heartbeats_until_autopilot(self):
+        from pymavlink import mavutil
+
+        def _make_hb(sys_id, comp_id, mav_type, autopilot):
+            hb = MagicMock()
+            hb.get_type.return_value = "HEARTBEAT"
+            hb.get_srcSystem.return_value = sys_id
+            hb.get_srcComponent.return_value = comp_id
+            hb.type = mav_type
+            hb.autopilot = autopilot
+            return hb
+
+        hb_comp0 = _make_hb(1, 0, mavutil.mavlink.MAV_TYPE_GENERIC, mavutil.mavlink.MAV_AUTOPILOT_GENERIC)
+        hb_gcs = _make_hb(255, 190, mavutil.mavlink.MAV_TYPE_GCS, mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+        hb_bridge = _make_hb(1, 192, mavutil.mavlink.MAV_TYPE_ONBOARD_CONTROLLER, mavutil.mavlink.MAV_AUTOPILOT_INVALID)
+        hb_ap = _make_hb(1, 1, mavutil.mavlink.MAV_TYPE_QUADROTOR, mavutil.mavlink.MAV_AUTOPILOT_ARDUPILOTMEGA)
+
+        mock_master = MagicMock()
+        mock_master.port = None
+        mock_master.recv_match.side_effect = [hb_comp0, hb_gcs, hb_bridge, hb_ap]
+
+        reader = PixhawkMavlinkReader(connection_string="udpin:127.0.0.1:14551", timeout_s=5.0)
+        reader._running = True
+
+        with patch("pymavlink.mavutil.mavlink_connection", return_value=mock_master) as conn_mock:
+            ok = reader._attempt_connection_to_port("udpin:127.0.0.1:14551")
+
+        self.assertTrue(ok)
+        self.assertEqual(reader.target_sys, 1)
+        self.assertEqual(reader.target_comp, 1)
+        self.assertEqual(mock_master.target_system, 1)
+        self.assertEqual(mock_master.target_component, 1)
+        conn_mock.assert_called_once_with(
+            "udpin:127.0.0.1:14551",
+            baud=115200,
+            source_system=1,
+            source_component=193,
+            dialect="ardupilotmega",
+        )
+        # Verify ATTITUDE interval was requested against autopilot comp=1 (not comp=0)
+        cmd_calls = mock_master.mav.command_long_send.call_args_list
+        requested_msg_ids = [c.args[4] for c in cmd_calls]
+        self.assertIn(mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE, requested_msg_ids)
+        self.assertTrue(all(c.args[0] == 1 and c.args[1] == 1 for c in cmd_calls))
+        # Verify MAV_DATA_STREAM_EXTRA1 fallback was requested against comp=1
+        ds_calls = mock_master.mav.request_data_stream_send.call_args_list
+        requested_streams = [c.args[2] for c in ds_calls]
+        self.assertIn(mavutil.mavlink.MAV_DATA_STREAM_EXTRA1, requested_streams)
+        self.assertTrue(all(c.args[0] == 1 and c.args[1] == 1 for c in ds_calls))
+
+    def test_mavlink_preserves_hdg_fallback_and_defaulted_fields(self):
+        import time as _time
+        reader = PixhawkMavlinkReader(stale_timeout_s=2.0)
+        now_mono = _time.monotonic()
+        with reader._lock:
+            reader._lat = 17.5225
+            reader._lon = 78.3675
+            reader._relative_alt = 18.8
+            reader._position_time = now_mono
+            reader._gps_fix_type = 4
+            reader._gps_fix_time = now_mono
+            reader._hdg_deg = 135.5
+            # ATTITUDE missing -> yaw falls back to _hdg_deg, defaulted_fields == ["attitude"]
+            snap_no_att = reader._build_snapshot(_time.time(), now_mono=now_mono)
+            self.assertTrue(snap_no_att.using_defaults)
+            self.assertAlmostEqual(snap_no_att.yaw_deg, 135.5)
+            self.assertAlmostEqual(snap_no_att.roll_deg, 0.0)
+            self.assertAlmostEqual(snap_no_att.pitch_deg, 0.0)
+            self.assertEqual(reader.get_defaulted_fields(), ["attitude"])
+
+            # ATTITUDE arrives -> ATTITUDE.yaw takes precedence over _hdg_deg, defaulted_fields == []
+            reader._roll_deg = 2.0
+            reader._pitch_deg = -3.0
+            reader._yaw_deg = 142.25
+            reader._attitude_time = now_mono
+            snap_live = reader._build_snapshot(_time.time(), now_mono=now_mono)
+            self.assertFalse(snap_live.using_defaults)
+            self.assertAlmostEqual(snap_live.yaw_deg, 142.25)
+            self.assertEqual(reader.get_defaulted_fields(), [])
+
+    def test_mavlink_explicit_udp_port_retains_full_timeout(self):
+        reader = PixhawkMavlinkReader(connection_string="udpin:127.0.0.1:14551", timeout_s=10.0)
+        reader._running = True
+        observed_timeouts = []
+
+        def _fake_attempt(_port):
+            observed_timeouts.append(reader.timeout_s)
+            return True
+
+        with patch("src.telemetry.mavlink_reader.find_available_serial_ports", return_value=[]), \
+             patch.object(reader, "_attempt_connection_to_port", side_effect=_fake_attempt):
+            self.assertTrue(reader._connect())
+
+        self.assertEqual(observed_timeouts, [10.0])
+
 
 if __name__ == "__main__":
     unittest.main()

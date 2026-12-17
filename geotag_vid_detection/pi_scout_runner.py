@@ -665,7 +665,15 @@ class PiScoutPipeline:
                 if frame_count == 1 or frame_count % 30 == 0:
                     actual_fps = frame_count / max(0.1, time.time() - t_start)
                     inf_ms = getattr(self.detector, "last_inference_ms", 0.0)
-                    telem_mode = "DEFAULT" if telem.using_defaults else "LIVE"
+                    if telem.using_defaults:
+                        reasons = (
+                            self.mavlink.get_defaulted_fields()
+                            if self.mavlink and hasattr(self.mavlink, "get_defaulted_fields")
+                            else []
+                        )
+                        telem_mode = f"DEFAULT({','.join(reasons)})" if reasons else "DEFAULT"
+                    else:
+                        telem_mode = "LIVE"
                     print(
                         f"  [Status] Frames: {frame_count:04d} | "
                         f"Speed: {actual_fps:.1f} FPS (inf {inf_ms:.1f}ms) | "

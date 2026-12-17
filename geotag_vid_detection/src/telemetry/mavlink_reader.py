@@ -4,6 +4,7 @@ Runs an asynchronous background thread polling MAVLink over USB (/dev/ttyACM0), 
 Maintains a thread-safe, zero-latency telemetry cache with GPS, Attitude, Altitude, and Ground Speed.
 """
 
+import os
 import time
 import math
 import glob
@@ -14,12 +15,16 @@ from typing import Optional, List, Dict, Any
 from ..core.types import Telemetry
 from .base import BaseTelemetryReader
 
+os.environ.setdefault("MAVLINK20", "1")
+
 
 DEFAULT_STREAM_RATES_HZ = {
     "attitude": 20.0,
     "global_position_int": 10.0,
     "gps_raw_int": 5.0,
 }
+
+ONBOARD_COMP_ID = 193  # MAV_COMP_ID_ONBOARD_COMPUTER3 (distinct from 191 autonomy & 192 bridge)
 
 
 def find_available_serial_ports() -> List[str]:
@@ -97,12 +102,16 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
         self._roll_deg: float = 0.0
         self._pitch_deg: float = 0.0
         self._yaw_deg: float = 0.0
+        self._hdg_deg: Optional[float] = None
         self._ground_speed: float = default_speed_mps
         self._gps_fix_type: Optional[int] = None
         self._satellites: int = 0
         self._gps_hdop: Optional[float] = None
         self._last_msg_time: float = 0.0
         self._last_connect_attempt: float = 0.0
+        self._last_stream_request_mono: float = 0.0
+        self._last_heartbeat_tx_mono: float = 0.0
+        self._warned_missing_streams: set = set()
 
         # Per-stream freshness & provenance timestamps
         self._position_time: Optional[float] = None
@@ -151,13 +160,103 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
             self._thread.join(timeout=2.0)
         self._close_master()
 
+    @staticmethod
+    def _is_autopilot_heartbeat(hb: Any, mavutil_mod: Any) -> bool:
+        """Returns True only for an actual flight controller heartbeat (not GCS/bridge/comp=0)."""
+        if hb is None or hb.get_type() != "HEARTBEAT":
+            return False
+        src_comp = hb.get_srcComponent()
+        hb_type = getattr(hb, "type", None)
+        hb_autopilot = getattr(hb, "autopilot", mavutil_mod.mavlink.MAV_AUTOPILOT_INVALID)
+        return (
+            src_comp == mavutil_mod.mavlink.MAV_COMP_ID_AUTOPILOT1
+            and hb_autopilot != mavutil_mod.mavlink.MAV_AUTOPILOT_INVALID
+            and hb_type not in (
+                mavutil_mod.mavlink.MAV_TYPE_GCS,
+                mavutil_mod.mavlink.MAV_TYPE_ONBOARD_CONTROLLER,
+            )
+        )
+
+    def _send_onboard_heartbeat(self) -> None:
+        """Announces component 193 on the MAVLink bus so mavlink-router/FC route replies back."""
+        if self._master is None:
+            return
+        try:
+            from pymavlink import mavutil
+            self._master.mav.heartbeat_send(
+                mavutil.mavlink.MAV_TYPE_ONBOARD_CONTROLLER,
+                mavutil.mavlink.MAV_AUTOPILOT_INVALID,
+                0,
+                0,
+                0,
+            )
+        except Exception:
+            pass
+
+    def _request_telemetry_streams(self) -> None:
+        """Requests ATTITUDE, GLOBAL_POSITION_INT, and GPS_RAW_INT from the autopilot."""
+        if self._master is None:
+            return
+        from pymavlink import mavutil
+
+        att_hz = self.stream_rates_hz.get("attitude", float(self.stream_rate_hz))
+        pos_hz = self.stream_rates_hz.get("global_position_int", float(self.stream_rate_hz))
+        gps_hz = self.stream_rates_hz.get("gps_raw_int", 5.0)
+
+        streams = {
+            mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE: att_hz,
+            mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_INT: pos_hz,
+            mavutil.mavlink.MAVLINK_MSG_ID_GPS_RAW_INT: gps_hz,
+        }
+        for msg_id, freq in streams.items():
+            if freq <= 0:
+                continue
+            interval_us = int(round(1_000_000.0 / freq))
+            self._master.mav.command_long_send(
+                self.target_sys,
+                self.target_comp,
+                mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
+                0,
+                msg_id,
+                interval_us,
+                0, 0, 0, 0, 0
+            )
+
+        # Fallback requests for legacy/SRx-based ArduPilot stream groups
+        legacy_groups = (
+            (mavutil.mavlink.MAV_DATA_STREAM_EXTRA1, att_hz),
+            (mavutil.mavlink.MAV_DATA_STREAM_POSITION, pos_hz),
+            (mavutil.mavlink.MAV_DATA_STREAM_EXTENDED_STATUS, gps_hz),
+        )
+        for stream_id, freq in legacy_groups:
+            if freq <= 0:
+                continue
+            try:
+                self._master.mav.request_data_stream_send(
+                    self.target_sys,
+                    self.target_comp,
+                    stream_id,
+                    max(1, int(round(freq))),
+                    1,
+                )
+            except Exception:
+                pass
+
+        self._last_stream_request_mono = time.monotonic()
+
     def _attempt_connection_to_port(self, port_str: str) -> bool:
         if not self._running:
             return False
         try:
             from pymavlink import mavutil
             print(f"[MAVLink] Connecting to Flight Controller on: {port_str} (baud: {self.baudrate})...")
-            self._master = mavutil.mavlink_connection(port_str, baud=self.baudrate)
+            self._master = mavutil.mavlink_connection(
+                port_str,
+                baud=self.baudrate,
+                source_system=1,
+                source_component=ONBOARD_COMP_ID,
+                dialect="ardupilotmega",
+            )
 
             # Reset USB CDC DTR and flush any stale buffered bytes from a prior session
             port = getattr(self._master, "port", None)
@@ -171,54 +270,40 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
                 except Exception:
                     pass
 
-            # Wait for heartbeat in 1s slices so stop() / Ctrl+C aborts promptly
+            # Wait for true autopilot heartbeat (comp=1) in 1s slices so stop() / Ctrl+C aborts promptly
             print(f"[MAVLink] Waiting up to {self.timeout_s:.0f}s for Cube Orange heartbeat...")
             hb = None
+            seen_non_ap = set()
             deadline = time.time() + self.timeout_s
             while self._running and time.time() < deadline:
-                slice_timeout = min(1.0, max(0.1, deadline - time.time()))
-                hb = self._master.wait_heartbeat(timeout=slice_timeout)
-                if hb:
+                slice_timeout = min(1.0, max(0.05, deadline - time.time()))
+                cand = self._master.recv_match(type="HEARTBEAT", blocking=True, timeout=slice_timeout)
+                if cand is None:
+                    continue
+                if self._is_autopilot_heartbeat(cand, mavutil):
+                    hb = cand
                     break
+                key = (cand.get_srcSystem(), cand.get_srcComponent(), getattr(cand, "type", None))
+                if key not in seen_non_ap:
+                    seen_non_ap.add(key)
+                    print(
+                        f"[MAVLink] Ignoring non-autopilot heartbeat "
+                        f"(sys={key[0]}, comp={key[1]}, type={key[2]}); waiting for Pixhawk (comp=1)..."
+                    )
             if hb and self._running:
                 self.is_connected = True
                 self.actual_port = port_str
-                # Read true source IDs from received heartbeat
-                self.target_sys = hb.get_srcSystem()
-                self.target_comp = hb.get_srcComponent()
+                # Read true source IDs from received autopilot heartbeat
+                self.target_sys = hb.get_srcSystem() or 1
+                self.target_comp = hb.get_srcComponent() or mavutil.mavlink.MAV_COMP_ID_AUTOPILOT1
                 self._master.target_system = self.target_sys
                 self._master.target_component = self.target_comp
 
                 print(f"\033[92m[MAVLink] Heartbeat acquired on {port_str}! (System ID: {self.target_sys}, Component: {self.target_comp})\033[0m")
-                
-                # Request telemetry streams via modern MAV_CMD_SET_MESSAGE_INTERVAL (supported by ArduPilot 4.x / PX4)
-                streams = {
-                    mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE: self.stream_rates_hz.get("attitude", float(self.stream_rate_hz)),
-                    mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_INT: self.stream_rates_hz.get("global_position_int", float(self.stream_rate_hz)),
-                    mavutil.mavlink.MAVLINK_MSG_ID_GPS_RAW_INT: self.stream_rates_hz.get("gps_raw_int", 5.0),
-                }
-                for msg_id, freq in streams.items():
-                    if freq <= 0:
-                        continue
-                    interval_us = int(round(1_000_000.0 / freq))
-                    self._master.mav.command_long_send(
-                        self.target_sys,
-                        self.target_comp,
-                        mavutil.mavlink.MAV_CMD_SET_MESSAGE_INTERVAL,
-                        0,
-                        msg_id,
-                        interval_us,
-                        0, 0, 0, 0, 0
-                    )
 
-                # Fallback request for older firmware streams
-                try:
-                    self._master.mav.request_data_stream_send(
-                        self.target_sys, self.target_comp,
-                        mavutil.mavlink.MAV_DATA_STREAM_ALL, self.stream_rate_hz, 1
-                    )
-                except Exception:
-                    pass
+                self._send_onboard_heartbeat()
+                self._last_heartbeat_tx_mono = time.monotonic()
+                self._request_telemetry_streams()
 
                 return True
             else:
@@ -252,11 +337,13 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
                 candidate_ports.append("/dev/ttyACM0")
 
         old_timeout = self.timeout_s
+        explicit_port = self.connection_string.lower() != "auto"
         for p in candidate_ports:
             if not self._running:
                 break
-            # Give USB CDC ports (ttyACM*) the full configured timeout (e.g. 10s), shorter for unused UARTs
-            self.timeout_s = old_timeout if "ttyACM" in p else min(old_timeout, 3.0)
+            # Give explicit ports, USB CDC (ttyACM*), and network links the full configured timeout
+            is_fast_probe_uart = (not explicit_port) and ("ttyACM" not in p) and (":" not in p)
+            self.timeout_s = min(old_timeout, 3.0) if is_fast_probe_uart else old_timeout
             if self._attempt_connection_to_port(p):
                 self.timeout_s = old_timeout
                 return True
@@ -313,6 +400,7 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
             agl_m = self.default_altitude_m
             altitude_source = "default"
             using_defaults = True
+            self._defaulted_fields.add("agl_m")
 
         if self._is_fresh(self._attitude_time, now_mono):
             roll_deg = self._roll_deg
@@ -321,9 +409,12 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
             att_ts = self._attitude_utc_timestamp
             self._defaulted_fields.discard("attitude")
         else:
-            roll_deg, pitch_deg, yaw_deg = 0.0, 0.0, 0.0
+            roll_deg = 0.0
+            pitch_deg = 0.0
+            yaw_deg = self._hdg_deg if (pos_fresh and self._hdg_deg is not None) else 0.0
             att_ts = None
             using_defaults = True
+            self._defaulted_fields.add("attitude")
 
         return Telemetry(
             timestamp=wall_ts,
@@ -365,6 +456,27 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
                 continue
 
             try:
+                now_mono_loop = time.monotonic()
+                if now_mono_loop - self._last_heartbeat_tx_mono >= 1.0:
+                    self._send_onboard_heartbeat()
+                    self._last_heartbeat_tx_mono = now_mono_loop
+
+                # Periodically re-request any missing or stale streams (handles dropped cmds / other scripts changing rates)
+                if now_mono_loop - self._last_stream_request_mono >= 2.0:
+                    missing = []
+                    if not self._is_fresh(self._attitude_time, now_mono_loop):
+                        missing.append("ATTITUDE")
+                    if not self._is_fresh(self._position_time, now_mono_loop):
+                        missing.append("GLOBAL_POSITION_INT")
+                    if not self._is_fresh(self._gps_fix_time, now_mono_loop):
+                        missing.append("GPS_RAW_INT")
+                    if missing:
+                        new_missing = tuple(m for m in missing if m not in self._warned_missing_streams)
+                        if new_missing:
+                            self._warned_missing_streams.update(new_missing)
+                            print(f"[MAVLink] Re-requesting missing telemetry stream(s): {', '.join(missing)}")
+                        self._request_telemetry_streams()
+
                 # Read incoming MAVLink messages (filter directly for desired telemetry)
                 msg = self._master.recv_match(
                     type=['ATTITUDE', 'GLOBAL_POSITION_INT', 'GPS_RAW_INT'],
@@ -392,6 +504,7 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
                         self._yaw_deg = math.degrees(msg.yaw) % 360.0
                         self._attitude_time = now_mono
                         self._attitude_utc_timestamp = utc_now
+                        self._warned_missing_streams.discard("ATTITUDE")
                         updated = True
 
                 elif msg_type == 'GLOBAL_POSITION_INT':
@@ -414,9 +527,10 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
                         self._position_time = now_mono
                         self._gps_utc_timestamp = utc_now
                         self._ground_speed = math.sqrt(vx * vx + vy * vy)
-                        # heading in centi-degrees
+                        # Store compass heading separately as yaw fallback without clobbering ATTITUDE.yaw
                         if msg.hdg != 65535:
-                            self._yaw_deg = (msg.hdg / 100.0) % 360.0
+                            self._hdg_deg = (msg.hdg / 100.0) % 360.0
+                        self._warned_missing_streams.discard("GLOBAL_POSITION_INT")
                         updated = True
 
                 elif msg_type == 'GPS_RAW_INT':
@@ -427,6 +541,7 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
                         eph = getattr(msg, 'eph', 65535)
                         self._gps_hdop = round(eph / 100.0, 2) if eph not in (None, 65535) else None
                         self._gps_fix_time = now_mono
+                        self._warned_missing_streams.discard("GPS_RAW_INT")
                         if self._lat == self.origin_lat and msg.lat != 0:
                             self._lat = msg.lat / 1e7
                             self._lon = msg.lon / 1e7
@@ -482,6 +597,12 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
             roll_deg=self._roll_deg,
             ground_speed=self._ground_speed,
         )
+
+    def get_defaulted_fields(self) -> List[str]:
+        """Returns sorted list of telemetry field groups currently using fallback defaults."""
+        with self._lock:
+            order = ("gps", "agl_m", "attitude")
+            return [k for k in order if k in self._defaulted_fields]
 
     def get_all_telemetry(self) -> List[Telemetry]:
         with self._lock:
