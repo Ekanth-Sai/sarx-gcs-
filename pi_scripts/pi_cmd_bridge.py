@@ -43,6 +43,8 @@ STALE_FLIGHT_SCRIPTS = (
     "saketh2.py",
     "saketh_servo.py",
     "saketh_person_servo.py",
+    "scout_sweep.py",
+    "payload_delivery.py",
     "yaw_takeoff.py",
     "guided.py",
 )
@@ -596,6 +598,18 @@ class ManagedProcess:
             self._on_exit_cb()
 
 
+def _reassemble_zlib_chunks(chunks: Dict[int, bytes], total: int, expected_crc: int) -> Tuple[Optional[bytes], str]:
+    """Decompress and CRC-verify a completed chunked upload."""
+    compressed = b"".join(chunks[i] for i in range(total))
+    try:
+        raw = zlib.decompress(compressed)
+    except Exception as exc:
+        return None, f"Decompress failed: {exc}"
+    if (zlib.crc32(raw) & 0xFFFFFFFF) != expected_crc:
+        return None, "CRC mismatch"
+    return raw, ""
+
+
 class KmlReceiver:
     """Reassembles zlib-compressed KML chunks into base_dir (overwriting same name)."""
 
@@ -627,16 +641,10 @@ class KmlReceiver:
         if len(self._chunks) < self._total:
             return False, True, f"Chunk {idx + 1}/{self._total}"
 
-        compressed = b"".join(self._chunks[i] for i in range(self._total))
-        try:
-            raw = zlib.decompress(compressed)
-        except Exception as exc:
+        raw, err = _reassemble_zlib_chunks(self._chunks, self._total, self._crc)
+        if raw is None:
             self._filename = None
-            return True, False, f"KML decompress failed: {exc}"
-
-        if (zlib.crc32(raw) & 0xFFFFFFFF) != self._crc:
-            self._filename = None
-            return True, False, "KML CRC mismatch"
+            return True, False, f"KML {err}"
 
         os.makedirs(self.base_dir, exist_ok=True)
         dest = os.path.join(self.base_dir, self._filename)
@@ -647,6 +655,53 @@ class KmlReceiver:
         saved_name = self._filename
         self._filename = None
         return True, True, f"Saved {saved_name} ({len(raw)} bytes)"
+
+
+class TargetsReceiver:
+    """Reassembles zlib-compressed survivor targets JSON into pi_scripts/staged_targets.json."""
+
+    def __init__(self, base_dir: str, filename: str = "staged_targets.json") -> None:
+        self.base_dir = base_dir
+        self.filename = filename
+        self._total: int = 0
+        self._crc: int = 0
+        self._chunks: Dict[int, bytes] = {}
+
+    def on_meta(self, meta: dict) -> Tuple[bool, str]:
+        self._total = int(meta["total_chunks"])
+        self._crc = int(meta["crc32"])
+        self._chunks = {}
+        if self._total <= 0:
+            return False, "Invalid targets chunk count"
+        return True, f"Ready for targets ({self._total} chunks)"
+
+    def on_chunk(self, chunk: dict) -> Tuple[bool, bool, str]:
+        if self._total <= 0:
+            return False, False, "No active targets upload"
+        idx = int(chunk["chunk_idx"])
+        if idx < 0 or idx >= self._total:
+            return False, False, f"Targets chunk {idx} out of range"
+        self._chunks[idx] = chunk["data"]
+        if len(self._chunks) < self._total:
+            return False, True, f"Targets chunk {idx + 1}/{self._total}"
+
+        raw, err = _reassemble_zlib_chunks(self._chunks, self._total, self._crc)
+        self._total = 0
+        if raw is None:
+            return True, False, f"Targets {err}"
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            return True, False, f"Targets JSON invalid: {exc}"
+
+        os.makedirs(self.base_dir, exist_ok=True)
+        dest = os.path.join(self.base_dir, self.filename)
+        tmp = dest + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obj, f, indent=2)
+        os.replace(tmp, dest)
+        count = len(obj.get("targets", obj)) if isinstance(obj, (dict, list)) else 0
+        return True, True, f"Staged {count} target(s) -> {self.filename}"
 
 
 class ArgsReceiver:
@@ -707,15 +762,24 @@ class ArgsReceiver:
 
 
 class PiCommandBridge:
-    def __init__(self, conn_str: str, base_dir: str, use_tmux: bool = False) -> None:
+    def __init__(
+        self,
+        conn_str: str,
+        base_dir: str,
+        use_tmux: bool = False,
+        sysid: Optional[int] = None,
+    ) -> None:
         self.conn_str = conn_str
         self.base_dir = os.path.abspath(os.path.expanduser(base_dir))
         self.use_tmux = use_tmux
+        self._fixed_sysid = sysid
+        self.sysid = int(sysid) if sysid is not None else 1
         self.kml_rx = KmlReceiver(os.path.join(self.base_dir, "pi_scripts"))
+        self.targets_rx = TargetsReceiver(os.path.join(self.base_dir, "pi_scripts"))
         self.args_rx = ArgsReceiver()
         self.master = mavutil.mavlink_connection(
             conn_str,
-            source_system=1,
+            source_system=self.sysid,
             source_component=rc.COMP_PI_BRIDGE,
             dialect=DIALECT,
         )
@@ -724,6 +788,10 @@ class PiCommandBridge:
         self._log_queue: "queue.Queue[Tuple[int, str]]" = queue.Queue(maxsize=200)
         self._recent_cmds: Dict[Tuple[int, int], float] = {}
         self._seq_out = 0
+        self._survivor_lock = threading.Lock()
+        self._survivors_by_id: Dict[int, Dict[str, Any]] = {}
+        self._acked_survivors: set[int] = set()
+        self._last_survivor_tx: Dict[int, float] = {}
 
         venv_py = os.path.join(self.base_dir, ".venv", "bin", "python")
         venv_py3 = os.path.join(self.base_dir, ".venv", "bin", "python3")
@@ -832,12 +900,15 @@ class PiCommandBridge:
             )
 
     def send_status(self) -> None:
+        with self._survivor_lock:
+            sv_count = len(self._survivors_by_id)
         payload = rc.make_status(
             scout_running=self.scout.is_running(),
             scout_code=self.scout.last_exit_code,
             mission_running=self.mission.is_running(),
             mission_code=self.mission.last_exit_code,
             seq=self._next_seq(),
+            survivor_count=sv_count,
         )
         self.send_tunnel(payload)
 
@@ -850,6 +921,9 @@ class PiCommandBridge:
         if os.path.isfile(in_pi_scripts):
             return in_pi_scripts
         return clean
+
+    def _resolve_mission_file(self, filename: str) -> str:
+        return self._resolve_kml_path(filename)
 
     def _handle_tunnel(self, payload: bytes) -> None:
         frame = rc.unpack_frame(payload)
@@ -876,6 +950,33 @@ class PiCommandBridge:
             if done or not ok:
                 print(f"[bridge] KML_CHUNK -> done={done} ok={ok}: {note}")
             self.send_tunnel(rc.make_ack(rc.CMD_KML_UPLOAD, seq, ok, note))
+            return
+
+        if ftype == rc.MSG_TARGETS_META:
+            meta = rc.parse_targets_meta(frame["body"])
+            if not meta:
+                self.send_tunnel(rc.make_ack(rc.CMD_TARGETS_UPLOAD, seq, False, "Bad targets meta"))
+                return
+            ok, note = self.targets_rx.on_meta(meta)
+            print(f"[bridge] TARGETS_META -> ok={ok}: {note}")
+            self.send_tunnel(rc.make_ack(rc.CMD_TARGETS_UPLOAD, seq, ok, note))
+            return
+
+        if ftype == rc.MSG_TARGETS_CHUNK:
+            chunk = rc.parse_targets_chunk(frame)
+            if not chunk:
+                return
+            done, ok, note = self.targets_rx.on_chunk(chunk)
+            if done or not ok:
+                print(f"[bridge] TARGETS_CHUNK -> done={done} ok={ok}: {note}")
+            self.send_tunnel(rc.make_ack(rc.CMD_TARGETS_UPLOAD, seq, ok, note))
+            return
+
+        if ftype == rc.MSG_SURVIVOR_ACK:
+            sid = rc.parse_survivor_ack(frame["body"])
+            if sid is not None:
+                with self._survivor_lock:
+                    self._acked_survivors.add(sid)
             return
 
         if ftype == rc.MSG_ARGS_META:
@@ -924,6 +1025,10 @@ class PiCommandBridge:
             )
             if flags & rc.FLAG_SCOUT_STANDBY and "--standby" not in cmd:
                 cmd.append("--standby")
+            with self._survivor_lock:
+                self._survivors_by_id.clear()
+                self._acked_survivors.clear()
+                self._last_survivor_tx.clear()
             print(f"[bridge] Scout cmd: {' '.join(cmd)}")
             ok, note = self.scout.start(cmd_override=cmd)
         elif cmd_id == rc.CMD_STOP_SCOUT:
@@ -974,6 +1079,18 @@ class PiCommandBridge:
                     ok, note = False, clean_note or "saketh is not running"
         elif cmd_id == rc.CMD_GET_STATUS:
             ok, note = True, "Status"
+        elif cmd_id == rc.CMD_SYNC_SURVIVORS:
+            try:
+                since_id = int(arg) if arg.strip() else 0
+            except ValueError:
+                since_id = 0
+            with self._survivor_lock:
+                for sid in list(self._survivors_by_id):
+                    if sid > since_id:
+                        self._acked_survivors.discard(sid)
+                        self._last_survivor_tx.pop(sid, None)
+                total = len(self._survivors_by_id)
+            ok, note = True, f"Syncing survivors > {since_id} (total={total})"
         else:
             ok, note = False, f"Unknown cmd {cmd_id}"
 
@@ -1080,7 +1197,7 @@ class PiCommandBridge:
                 if spec_resolver is not None:
                     active_spec = spec_resolver(script_name)
             return resolved_base + rc.build_flag_args(
-                active_spec, args_dict, path_resolver=self._resolve_kml_path
+                active_spec, args_dict, path_resolver=self._resolve_mission_file
             )
 
         cmd = list(fallback_cmd)
@@ -1113,6 +1230,81 @@ class PiCommandBridge:
             # Rate limit to ~12 log lines/sec so we don't saturate ESP-NOW
             time.sleep(0.08)
 
+    def _poll_local_survivors(self) -> None:
+        """Query pi_scout_runner UDP control server for newly confirmed survivors."""
+        ctrl_port = 14560
+        cmd = self.scout._active_cmd
+        if "--ctrl-port" in cmd:
+            idx = cmd.index("--ctrl-port")
+            if idx + 1 < len(cmd):
+                try:
+                    ctrl_port = int(cmd[idx + 1])
+                except ValueError:
+                    pass
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.settimeout(0.25)
+        try:
+            sock.sendto(json.dumps({"cmd": "status"}).encode("utf-8"), ("127.0.0.1", ctrl_port))
+            data, _ = sock.recvfrom(16384)
+            reply = json.loads(data.decode("utf-8"))
+        except Exception:
+            return
+        finally:
+            sock.close()
+
+        raw_all = reply.get("all_survivors")
+        if not isinstance(raw_all, list):
+            return
+        with self._survivor_lock:
+            for item in raw_all:
+                if not isinstance(item, dict):
+                    continue
+                try:
+                    sid = int(item["id"])
+                    lat = float(item["lat"])
+                    lon = float(item["lon"])
+                    conf = float(item.get("conf", 0.0))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                self._survivors_by_id[sid] = {
+                    "id": sid,
+                    "lat": lat,
+                    "lon": lon,
+                    "conf": conf,
+                }
+
+    def _survivor_relay_loop(self) -> None:
+        """Reliably stream confirmed survivors to Ground Station until ACKed."""
+        while self._running:
+            if self.scout.is_running():
+                self._poll_local_survivors()
+
+            now = time.monotonic()
+            to_send: list[Dict[str, Any]] = []
+            with self._survivor_lock:
+                for sid in sorted(self._survivors_by_id):
+                    if sid in self._acked_survivors:
+                        continue
+                    last_tx = self._last_survivor_tx.get(sid, 0.0)
+                    if now - last_tx >= 1.0:
+                        to_send.append(dict(self._survivors_by_id[sid]))
+                        self._last_survivor_tx[sid] = now
+                    if len(to_send) >= 4:
+                        break
+
+            for item in to_send:
+                payload = rc.make_survivor(
+                    survivor_id=item["id"],
+                    lat=item["lat"],
+                    lon=item["lon"],
+                    conf=item.get("conf", 0.0),
+                    seq=self._next_seq(),
+                )
+                self.send_tunnel(payload)
+                time.sleep(0.06)
+
+            time.sleep(0.4)
+
     def run(self) -> None:
         def _handle_sigterm(_signum, _frame) -> None:
             self._running = False
@@ -1120,16 +1312,39 @@ class PiCommandBridge:
         prev_sigterm = signal.getsignal(signal.SIGTERM)
         signal.signal(signal.SIGTERM, _handle_sigterm)
 
-        print(f"[bridge] Listening on {self.conn_str} (base_dir={self.base_dir})")
+        print(f"[bridge] Listening on {self.conn_str} (base_dir={self.base_dir}, sysid={self.sysid})")
         threading.Thread(target=self._heartbeat_and_status_loop, daemon=True).start()
         threading.Thread(target=self._log_sender_loop, daemon=True).start()
+        threading.Thread(target=self._survivor_relay_loop, daemon=True).start()
 
         try:
             while self._running:
                 msg = self.master.recv_match(blocking=True, timeout=0.5)
                 if msg is None:
                     continue
-                if msg.get_type() == "TUNNEL" and msg.payload_type == rc.TUNNEL_PAYLOAD_TYPE:
+                mtype = msg.get_type()
+                if mtype == "HEARTBEAT" and self._fixed_sysid is None:
+                    if (
+                        msg.get_srcComponent() == rc.COMP_AUTOPILOT
+                        and getattr(msg, "type", None)
+                        not in (
+                            mavutil.mavlink.MAV_TYPE_GCS,
+                            mavutil.mavlink.MAV_TYPE_ONBOARD_CONTROLLER,
+                        )
+                    ):
+                        det_sys = int(msg.get_srcSystem() or 1)
+                        if det_sys != self.sysid:
+                            self.sysid = det_sys
+                            self.master.mav.srcSystem = det_sys
+                            self.master.source_system = det_sys
+                            print(f"[bridge] Auto-detected Pixhawk SysID={self.sysid}")
+                elif mtype == "TUNNEL" and msg.payload_type == rc.TUNNEL_PAYLOAD_TYPE:
+                    tsys = int(getattr(msg, "target_system", 0))
+                    tcomp = int(getattr(msg, "target_component", 0))
+                    if tsys not in (0, self.sysid):
+                        continue
+                    if tcomp not in (0, rc.COMP_PI_BRIDGE):
+                        continue
                     self._handle_tunnel(bytes(msg.payload[: msg.payload_length]))
         except KeyboardInterrupt:
             print("\n[bridge] Shutting down...")
@@ -1163,8 +1378,14 @@ def main() -> None:
         action="store_true",
         help="Launch scout ('video') and mission ('flight') inside tmux sessions",
     )
+    parser.add_argument(
+        "--sysid",
+        default="auto",
+        help="MAVLink System ID for this Pi Bridge ('auto' detects from local Pixhawk HEARTBEAT, or integer e.g. 1/2/3)",
+    )
     args = parser.parse_args()
-    PiCommandBridge(args.conn, args.base_dir, use_tmux=args.tmux).run()
+    fixed_sysid = None if str(args.sysid).strip().lower() == "auto" else int(args.sysid)
+    PiCommandBridge(args.conn, args.base_dir, use_tmux=args.tmux, sysid=fixed_sysid).run()
 
 
 if __name__ == "__main__":

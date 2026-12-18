@@ -30,6 +30,10 @@ MSG_KML_META = 5
 MSG_KML_CHUNK = 6
 MSG_ARGS_META = 7
 MSG_ARGS_CHUNK = 8
+MSG_SURVIVOR = 9
+MSG_SURVIVOR_ACK = 10
+MSG_TARGETS_META = 11
+MSG_TARGETS_CHUNK = 12
 
 # Target IDs
 TARGET_BRIDGE = 0
@@ -44,6 +48,8 @@ CMD_STOP_MISSION = 4
 CMD_GET_STATUS = 5
 CMD_KML_UPLOAD = 6
 CMD_ARGS_UPLOAD = 7
+CMD_SYNC_SURVIVORS = 8
+CMD_TARGETS_UPLOAD = 9
 
 # Command flags
 FLAG_SCOUT_STANDBY = 0x01
@@ -57,6 +63,8 @@ CMD_NAMES = {
     CMD_GET_STATUS: "GET_STATUS",
     CMD_KML_UPLOAD: "KML_UPLOAD",
     CMD_ARGS_UPLOAD: "ARGS_UPLOAD",
+    CMD_SYNC_SURVIVORS: "SYNC_SURVIVORS",
+    CMD_TARGETS_UPLOAD: "TARGETS_UPLOAD",
 }
 
 
@@ -116,6 +124,7 @@ def make_status(
     mission_running: bool,
     mission_code: Optional[int],
     seq: int = 0,
+    survivor_count: int = 0,
 ) -> bytes:
     """Encode compact JSON process status into MSG_STATUS."""
     obj = {
@@ -123,6 +132,7 @@ def make_status(
         "sc": -1 if scout_code is None else int(scout_code),
         "m": 1 if mission_running else 0,
         "mc": -1 if mission_code is None else int(mission_code),
+        "sv": int(survivor_count),
     }
     body = json.dumps(obj, separators=(",", ":")).encode("utf-8")
     return pack_frame(MSG_STATUS, seq=seq, flags=0, body=body)
@@ -137,6 +147,7 @@ def parse_status(body: bytes) -> Optional[Dict[str, Any]]:
             "scout_code": None if obj.get("sc", -1) == -1 else int(obj["sc"]),
             "mission_running": bool(obj.get("m", 0)),
             "mission_code": None if obj.get("mc", -1) == -1 else int(obj["mc"]),
+            "survivor_count": int(obj.get("sv", 0)),
         }
     except Exception:
         return None
@@ -250,6 +261,81 @@ def parse_args_chunk(frame: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+_SURVIVOR_FMT = "<Hddff"
+_SURVIVOR_SIZE = struct.calcsize(_SURVIVOR_FMT)
+
+
+def make_survivor(
+    survivor_id: int,
+    lat: float,
+    lon: float,
+    conf: float = 0.0,
+    in_center: bool = False,
+    seq: int = 0,
+) -> bytes:
+    """Encode one confirmed survivor coordinate (double-precision GPS) into MSG_SURVIVOR."""
+    body = struct.pack(_SURVIVOR_FMT, survivor_id & 0xFFFF, float(lat), float(lon), float(conf), 1.0 if in_center else 0.0)
+    return pack_frame(MSG_SURVIVOR, seq=seq, flags=1 if in_center else 0, body=body)
+
+
+def parse_survivor(body: bytes, flags: int = 0) -> Optional[Dict[str, Any]]:
+    """Decode MSG_SURVIVOR body."""
+    if len(body) < _SURVIVOR_SIZE:
+        return None
+    sid, lat, lon, conf, center_f = struct.unpack(_SURVIVOR_FMT, body[:_SURVIVOR_SIZE])
+    return {
+        "id": int(sid),
+        "lat": float(lat),
+        "lon": float(lon),
+        "conf": float(conf),
+        "in_center": bool(flags & 0x01 or center_f >= 0.5),
+    }
+
+
+def make_survivor_ack(survivor_id: int, seq: int = 0) -> bytes:
+    """Encode ground acknowledgement for a received survivor coordinate."""
+    return pack_frame(MSG_SURVIVOR_ACK, seq=seq, flags=0, body=struct.pack("<H", survivor_id & 0xFFFF))
+
+
+def parse_survivor_ack(body: bytes) -> Optional[int]:
+    """Decode MSG_SURVIVOR_ACK survivor_id."""
+    if len(body) < 2:
+        return None
+    return int(struct.unpack("<H", body[:2])[0])
+
+
+def make_targets_meta(total_chunks: int, crc32: int, seq: int = 0) -> bytes:
+    """Encode MSG_TARGETS_META header for uploading payload survivor targets."""
+    body = struct.pack("<HI", total_chunks & 0xFFFF, crc32 & 0xFFFFFFFF)
+    return pack_frame(MSG_TARGETS_META, seq=seq, flags=0, body=body)
+
+
+def parse_targets_meta(body: bytes) -> Optional[Dict[str, Any]]:
+    """Decode MSG_TARGETS_META body."""
+    if len(body) < 6:
+        return None
+    total_chunks, crc32 = struct.unpack("<HI", body[:6])
+    return {
+        "total_chunks": int(total_chunks),
+        "crc32": int(crc32),
+    }
+
+
+def make_targets_chunk(chunk_idx: int, data: bytes, seq: int = 0) -> bytes:
+    """Encode one zlib-compressed survivor targets JSON chunk."""
+    return pack_frame(MSG_TARGETS_CHUNK, seq=seq, flags=chunk_idx & 0xFFFF, body=data[:MAX_BODY_SIZE])
+
+
+def parse_targets_chunk(frame: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Decode MSG_TARGETS_CHUNK frame."""
+    if frame.get("type") != MSG_TARGETS_CHUNK:
+        return None
+    return {
+        "chunk_idx": int(frame["flags"]),
+        "data": frame["body"],
+    }
+
+
 # ---------------------------------------------------------------------------
 # Shared CLI flag specifications (used by both Ground UI and Pi Bridge)
 # Each tuple: (flag_name, kind, default_enabled, default_value, help_text)
@@ -276,9 +362,18 @@ SCOUT_FLAG_SPEC = [
     ("--standby", "bool", False, "1", "Start in standby (wait for mission)"),
     ("--gui", "bool", False, "1", "Show live OpenCV window on Pi display/VTX"),
     ("--no-record", "bool", False, "1", "Disable video recording"),
+    ("--center-circle-ratio", "float", False, "0.35", "Center circle radius ratio (0..1)"),
+    ("--center-only", "bool", False, "1", "Only confirm survivors inside center circle"),
 ]
 
-MISSION_SCRIPTS = ("saketh.py", "saketh2.py", "saketh_servo.py", "saketh_person_servo.py")
+MISSION_SCRIPTS = (
+    "saketh.py",
+    "saketh2.py",
+    "saketh_servo.py",
+    "saketh_person_servo.py",
+    "scout_sweep.py",
+    "payload_delivery.py",
+)
 DEFAULT_MISSION_SCRIPT = "saketh.py"
 
 MISSION_FLAG_SPEC = [
@@ -331,6 +426,62 @@ PERSON_SERVO_MISSION_FLAG_SPEC = [
     *SERVO_MISSION_FLAG_SPEC[3:],
 ]
 
+SCOUT_SWEEP_FLAG_SPEC = [
+    ("--kml", "str", True, "cricket_ground.kml", "4-point enclosed region KML file"),
+    ("--alt", "float", True, "12.0", "Survey altitude (m)"),
+    ("--delay", "int", True, "10", "Countdown timer before launch (s)"),
+    ("--vision-port", "int", True, "14560", "pi_scout_runner UDP control port"),
+    ("--sweep-spacing", "float", False, "0.0", "Sweep line spacing (m, 0=auto from alt/FOV)"),
+    ("--hfov", "float", False, "94.4", "Camera HFOV (deg) for auto sweep spacing"),
+    ("--overlap", "float", False, "0.30", "Swath overlap fraction (0..0.7)"),
+    ("--sweep-angle", "str", False, "auto", "Sweep heading deg or 'auto'"),
+    ("--wp-spacing", "float", False, "0.0", "Intermediate WP spacing along legs (m, 0=corners only)"),
+    ("--dry-run", "bool", False, "1", "Dry-run: generate grid & check links only"),
+    ("--launch", "str", False, "", "Optional launch coord 'lat,lon'"),
+    ("--land", "str", False, "", "Optional land coord 'lat,lon'"),
+    ("--land-at-launch", "bool", False, "1", "Land at --launch coord"),
+    ("--accept-radius", "float", False, "2.5", "Waypoint acceptance radius (m)"),
+    ("--dwell", "float", False, "0.5", "Brief pause at sweep corners (s)"),
+    ("--min-sats", "int", False, "8", "Min GPS satellites for prearm"),
+    ("--max-hdop", "float", False, "2.0", "Max GPS HDOP for prearm"),
+    ("--max-wp-dist", "float", False, "2000.0", "Max waypoint distance (m)"),
+    ("--max-alt", "float", False, "120.0", "Max allowed altitude (m)"),
+]
+
+PAYLOAD_DELIVERY_FLAG_SPEC = [
+    ("--targets", "str", True, "staged_targets.json", "Target survivors JSON/KML file"),
+    ("--alt", "float", True, "12.0", "Cruise transit altitude (m)"),
+    ("--drop-alt", "float", True, "6.0", "Payload drop altitude (m, 0=same as --alt)"),
+    ("--delay", "int", True, "10", "Countdown timer before launch (s)"),
+    ("--vision-port", "int", True, "14560", "pi_scout_runner UDP control port"),
+    ("--dry-run", "bool", False, "1", "Dry-run: check targets, vision & servos only"),
+    ("--servo-channels", "str", True, "9,10,11,12,13", "Servo channels in drop order"),
+    ("--ignore-servos", "str", False, "", "Comma-separated servos to ignore"),
+    ("--servo-open-pwm", "int", True, "1600", "PWM to OPEN/drop payload (us)"),
+    ("--servo-close-pwm", "int", True, "900", "PWM for CLOSED/locked state (us)"),
+    ("--servo-hold", "float", True, "2.0", "Hover hold after servo toggle (s)"),
+    ("--servo-reclose", "bool", False, "1", "Re-close servo after drop hold"),
+    ("--no-servo-init-close", "bool", False, "1", "Skip closing active servos before arming"),
+    ("--dry-run-dwell", "float", False, "1.5", "Dwell per dry-run servo step (s)"),
+    ("--center-tol", "float", False, "0.12", "Normalized center tolerance (0..1)"),
+    ("--head-y-ratio", "float", False, "0.35", "BBox Y anchor for head (0=top, 0.5=center)"),
+    ("--center-frames", "int", False, "3", "Consecutive centered frames required"),
+    ("--center-gain", "float", False, "1.2", "Centering velocity P-gain (m/s)"),
+    ("--max-center-speed", "float", False, "0.8", "Max centering horizontal speed (m/s)"),
+    ("--cam-yaw-deg", "float", False, "0.0", "Camera rotation relative to drone nose (deg)"),
+    ("--search-wait", "float", False, "4.0", "Seconds to wait for person detection at target"),
+    ("--center-timeout", "float", False, "20.0", "Max seconds for visual centering"),
+    ("--drop-on-timeout", "bool", False, "1", "Drop at GPS if visual centering times out"),
+    ("--launch", "str", False, "", "Optional launch coord 'lat,lon'"),
+    ("--land", "str", False, "", "Optional land coord 'lat,lon'"),
+    ("--land-at-launch", "bool", False, "1", "Land at --launch coord"),
+    ("--accept-radius", "float", False, "2.5", "Target arrival radius (m)"),
+    ("--min-sats", "int", False, "8", "Min GPS satellites for prearm"),
+    ("--max-hdop", "float", False, "2.0", "Max GPS HDOP for prearm"),
+    ("--max-wp-dist", "float", False, "2000.0", "Max target distance (m)"),
+    ("--max-alt", "float", False, "120.0", "Max allowed altitude (m)"),
+]
+
 
 def get_mission_flag_spec(script_name: str) -> list:
     """Return the CLI flag specification for the selected mission script."""
@@ -339,6 +490,10 @@ def get_mission_flag_spec(script_name: str) -> list:
         return SERVO_MISSION_FLAG_SPEC
     if name == "saketh_person_servo.py":
         return PERSON_SERVO_MISSION_FLAG_SPEC
+    if name == "scout_sweep.py":
+        return SCOUT_SWEEP_FLAG_SPEC
+    if name == "payload_delivery.py":
+        return PAYLOAD_DELIVERY_FLAG_SPEC
     return MISSION_FLAG_SPEC
 
 

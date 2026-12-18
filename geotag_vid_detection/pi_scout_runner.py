@@ -147,6 +147,8 @@ class PiScoutPipeline:
             raise ValueError(
                 f"geotagging.anchor_mode must be 'bottom_center', 'center', or 'auto', got {self.anchor_mode_cfg!r}"
             )
+        self.center_circle_ratio = max(0.0, min(1.0, float(geo.get("center_circle_ratio", 0.35))))
+        self.center_only = bool(geo.get("center_only", False))
 
         # Output settings: each active detection/recording session gets a unique timestamped subfolder
         out = cfg.get("output", {})
@@ -181,6 +183,10 @@ class PiScoutPipeline:
         self._shutting_down = False
         self._frame_width = self.camera_width
         self._frame_height = self.camera_height
+        self._latest_det_lock = threading.Lock()
+        self._latest_detections: List[Dict[str, Any]] = []
+        self._latest_det_ts: float = 0.0
+        self._det_frame_seq: int = 0
 
         self.running = False
         self.camera: Optional[ThreadedCamera] = None
@@ -435,6 +441,10 @@ class PiScoutPipeline:
             if self.param_logger is not None:
                 self.param_logger.close()
                 self.param_logger = None
+        with self._latest_det_lock:
+            self._latest_detections = []
+            self._latest_det_ts = 0.0
+            self._det_frame_seq = 0
 
     def _start_ctrl_server(self) -> None:
         """Listens on localhost UDP for start/stop/status commands from autonomy FSM."""
@@ -478,16 +488,27 @@ class PiScoutPipeline:
                         "id": s.survivor_id,
                         "lat": round(s.latitude, 7),
                         "lon": round(s.longitude, 7),
+                        "conf": round(s.confidence, 3),
                     }
                     for s in confirmed
                 ]
                 first_s = all_s[0] if all_s else None
+                with self._latest_det_lock:
+                    det_list = list(self._latest_detections)
+                    det_ts = self._latest_det_ts
+                    det_seq = self._det_frame_seq
+                det_age = (time.monotonic() - det_ts) if det_ts > 0.0 else None
                 reply = json.dumps({
                     "active": self.detecting,
                     "recording": self.video_writer is not None,
                     "survivors": len(all_s),
                     "first_survivor": first_s,
                     "all_survivors": all_s,
+                    "frame_w": self._frame_width,
+                    "frame_h": self._frame_height,
+                    "frame_seq": det_seq,
+                    "det_age_s": round(det_age, 3) if det_age is not None else None,
+                    "detections": det_list,
                 }).encode("utf-8")
                 try:
                     self._ctrl_sock.sendto(reply, addr)
@@ -580,6 +601,35 @@ class PiScoutPipeline:
 
                     # 3. Detect Persons
                     detections = self.detector.detect(frame, frame_idx=frame_count, timestamp=timestamp)
+                    fh, fw = frame.shape[:2]
+                    self._frame_width = fw
+                    self._frame_height = fh
+                    det_snapshot: List[Dict[str, Any]] = []
+                    half_w = fw / 2.0 if fw > 0 else 1.0
+                    half_h = fh / 2.0 if fh > 0 else 1.0
+                    frame_area = float(fw * fh) if (fw > 0 and fh > 0) else 1.0
+                    circle_r_px = self.center_circle_ratio * min(fw, fh) / 2.0
+                    for d in sorted(detections, key=lambda x: x.bbox.confidence, reverse=True)[:5]:
+                        b = d.bbox
+                        cx_px = (b.xmin + b.xmax) / 2.0
+                        cy_px = (b.ymin + b.ymax) / 2.0
+                        area_r = max(0.0, (b.xmax - b.xmin) * (b.ymax - b.ymin)) / frame_area
+                        in_c = ((cx_px - half_w) ** 2 + (cy_px - half_h) ** 2) <= (circle_r_px ** 2) if circle_r_px > 0 else True
+                        det_snapshot.append({
+                            "xmin": round(b.xmin / fw, 4) if fw > 0 else 0.0,
+                            "ymin": round(b.ymin / fh, 4) if fh > 0 else 0.0,
+                            "xmax": round(b.xmax / fw, 4) if fw > 0 else 0.0,
+                            "ymax": round(b.ymax / fh, 4) if fh > 0 else 0.0,
+                            "cx_norm": round((cx_px - half_w) / half_w, 4),
+                            "cy_norm": round((cy_px - half_h) / half_h, 4),
+                            "area_ratio": round(area_r, 4),
+                            "conf": round(b.confidence, 3),
+                            "in_center": in_c,
+                        })
+                    with self._latest_det_lock:
+                        self._latest_detections = det_snapshot
+                        self._latest_det_ts = time.monotonic()
+                        self._det_frame_seq = frame_count
 
                     # 4. Multi-Object Tracking across consecutive frames
                     active_tracks = self.tracker.update(detections, frame_count)
@@ -592,6 +642,11 @@ class PiScoutPipeline:
                     )
                     if attitude_stable:
                         for track in active_tracks:
+                            if self.center_only and circle_r_px > 0:
+                                dx = track.smooth_u - half_w
+                                dy = track.smooth_v - half_h
+                                if (dx * dx + dy * dy) > (circle_r_px * circle_r_px):
+                                    continue
                             geotag = self.engine.pixel_to_geotag(
                                 track.smooth_u,
                                 track.smooth_v,
@@ -753,6 +808,13 @@ class PiScoutPipeline:
             x1, y1, x2, y2 = int(b.xmin), int(b.ymin), int(b.xmax), int(b.ymax)
             cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 220, 0), 2)
 
+        if self.center_circle_ratio > 0:
+            cx_i, cy_i = w // 2, h // 2
+            rad_i = max(8, int(self.center_circle_ratio * min(w, h) / 2.0))
+            cv2.circle(frame, (cx_i, cy_i), rad_i, (0, 220, 255), 1, cv2.LINE_AA)
+            cv2.line(frame, (cx_i - 14, cy_i), (cx_i + 14, cy_i), (0, 220, 255), 1, cv2.LINE_AA)
+            cv2.line(frame, (cx_i, cy_i - 14), (cx_i, cy_i + 14), (0, 220, 255), 1, cv2.LINE_AA)
+
         for track, geotag, survivor in confirmed_geotags:
             u, v = int(track.smooth_u), int(track.smooth_v)
             cv2.circle(frame, (u, v), 5, (0, 0, 255), -1)
@@ -907,6 +969,12 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
                         help="Consecutive detections needed to confirm survivor")
     parser.add_argument("--min-grazing-angle", type=float, default=None,
                         help="Minimum ray grazing angle in degrees (overrides YAML min_grazing_angle_deg and per-tilt map)")
+    parser.add_argument("--center-circle-ratio", type=float,
+                        default=geo.get("center_circle_ratio", 0.35),
+                        help="Center target circle radius ratio of half-min-frame (0 disables)")
+    parser.add_argument("--center-only", action="store_true",
+                        default=bool(geo.get("center_only", False)),
+                        help="Only confirm survivors whose anchor falls inside the center circle")
 
     # Output options
     parser.add_argument("--headless", action="store_true", default=out.get("headless", True),
@@ -1000,6 +1068,8 @@ def apply_cli_overrides(cfg: Dict[str, Any], args: argparse.Namespace) -> Dict[s
             )
         geo_cfg["min_grazing_angle_deg"] = args.min_grazing_angle
         geo_cfg["min_grazing_angle_override"] = True
+    geo_cfg["center_circle_ratio"] = max(0.0, min(1.0, float(args.center_circle_ratio)))
+    geo_cfg["center_only"] = bool(args.center_only)
 
     out_cfg = cfg.setdefault("output", {})
     out_cfg["headless"] = args.headless
