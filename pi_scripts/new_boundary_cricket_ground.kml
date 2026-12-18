@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2" xmlns:gx="http://www.google.com/kml/ext/2.2" xmlns:kml="http://www.opengis.net/kml/2.2" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:ex="http://earth.google.com/kml/ext">
+<Document id="document">
+	<ex:extension>base64;CooBCoEBCn8KAggBEnkKdwokCiAKAwjQDxoHCNLtZRD_ASEAAAAAAADwPykAAAAAAAAAABgAEg8KCAitgO8HEP8BEKAfGAAaGgoHCP___wcQQBIICK2A7wcQ_wEYoB8gACgAIgkIARIFCP___wcqFwgBEggI____BxD_ARkAAAAAAADwPyAAEgQIARAA</ex:extension>
+	<name>new</name>
+	<gx:CascadingStyle kml:id="__managed_style_0975AC67FA43BE5E0F66_highlight">
+		<ex:extension>base64;EgIYAQ</ex:extension>
+		<Style>
+			<IconStyle>
+				<scale>1.2</scale>
+				<Icon>
+					<href>https://earth.google.com/earth/document/icon?color=1976d2&amp;id=2000&amp;scale=4</href>
+				</Icon>
+				<hotSpot x="64" y="128" xunits="pixels" yunits="insetPixels"/>
+			</IconStyle>
+			<LineStyle>
+				<color>ff2dc0fb</color>
+				<width>4.8</width>
+			</LineStyle>
+			<PolyStyle>
+				<color>40ffffff</color>
+			</PolyStyle>
+			<BalloonStyle>
+				<displayMode>hide</displayMode>
+			</BalloonStyle>
+		</Style>
+	</gx:CascadingStyle>
+	<gx:CascadingStyle kml:id="__managed_style_0975AC67FA43BE5E0F66_normal">
+		<ex:extension>base64;EgIYAQ</ex:extension>
+		<Style>
+			<IconStyle>
+				<Icon>
+					<href>https://earth.google.com/earth/document/icon?color=1976d2&amp;id=2000&amp;scale=4</href>
+				</Icon>
+				<hotSpot x="64" y="128" xunits="pixels" yunits="insetPixels"/>
+			</IconStyle>
+			<LineStyle>
+				<color>ff2dc0fb</color>
+				<width>3.2</width>
+			</LineStyle>
+			<PolyStyle>
+				<color>40ffffff</color>
+			</PolyStyle>
+			<BalloonStyle>
+				<displayMode>hide</displayMode>
+			</BalloonStyle>
+		</Style>
+	</gx:CascadingStyle>
+	<StyleMap id="__managed_style_0975AC67FA43BE5E0F66">
+		<Pair>
+			<key>normal</key>
+			<styleUrl>#__managed_style_0975AC67FA43BE5E0F66_normal</styleUrl>
+		</Pair>
+		<Pair>
+			<key>highlight</key>
+			<styleUrl>#__managed_style_0975AC67FA43BE5E0F66_highlight</styleUrl>
+		</Pair>
+	</StyleMap>
+	<Placemark id="00FD3FFD9B43BE5E0F5E">
+		<name>1</name>
+		<LookAt>
+			<longitude>78.36664290569225</longitude>
+			<latitude>17.51943571468648</latitude>
+			<altitude>20</altitude>
+			<heading>0</heading>
+			<tilt>0</tilt>
+			<gx:fovy>35</gx:fovy>
+			<range>63.43496290294752</range>
+			<altitudeMode>absolute</altitudeMode>
+		</LookAt>
+		<styleUrl>#__managed_style_0975AC67FA43BE5E0F66</styleUrl>
+		<Point>
+			<coordinates>78.36672003161148,17.51941392254248,625.9118952157565</coordinates>
+		</Point>
+	</Placemark>
+	<Placemark id="0F5AD98ACD43BE612AD8">
+		<name>2</name>
+		<LookAt>
+			<longitude>78.36656401689852</longitude>
+			<latitude>17.51929693765976</latitude>
+			<altitude>20</altitude>
+			<heading>0</heading>
+			<tilt>0</tilt>
+			<gx:fovy>35</gx:fovy>
+			<range>129.8639153807926</range>
+			<altitudeMode>absolute</altitudeMode>
+		</LookAt>
+		<styleUrl>#__managed_style_0975AC67FA43BE5E0F66</styleUrl>
+		<Point>
+			<coordinates>78.3666855541257,17.51913139527871,624.5975221644986</coordinates>
+		</Point>
+	</Placemark>
+	<Placemark id="03FFBC395D43BE622B1B">
+		<name>3</name>
+		<LookAt>
+			<longitude>78.36658544536633</longitude>
+			<latitude>17.51935112304276</latitude>
+			<altitude>625.343603920179</altitude>
+			<heading>0</heading>
+			<tilt>0</tilt>
+			<gx:fovy>35</gx:fovy>
+			<range>137.616984609831</range>
+			<altitudeMode>absolute</altitudeMode>
+		</LookAt>
+		<styleUrl>#__managed_style_0975AC67FA43BE5E0F66</styleUrl>
+		<Point>
+			<coordinates>78.36655143354744,17.51922124508404,624.7625710930155</coordinates>
+		</Point>
+	</Placemark>
+	<Placemark id="097768FACF43BE648600">
+		<name>4</name>
+		<LookAt>
+			<longitude>78.36672069414449</longitude>
+			<latitude>17.51931326088222</latitude>
+			<altitude>20</altitude>
+			<heading>0</heading>
+			<tilt>0</tilt>
+			<gx:fovy>35</gx:fovy>
+			<range>195.9365875956792</range>
+			<altitudeMode>absolute</altitudeMode>
+		</LookAt>
+		<styleUrl>#__managed_style_0975AC67FA43BE5E0F66</styleUrl>
+		<Point>
+			<coordinates>78.36657128285354,17.51939820136267,625.4757253298897</coordinates>
+		</Point>
+	</Placemark>
+</Document>
+</kml>
