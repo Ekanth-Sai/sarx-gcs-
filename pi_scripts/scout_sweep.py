@@ -457,7 +457,7 @@ def run_mission(args: argparse.Namespace) -> int:
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Scout Drone 4-Point KML Area-Coverage Sweep Runner")
     p.add_argument("--kml", required=True, help="Path to 4-point enclosed region .kml file")
-    p.add_argument("--alt", type=float, default=12.0, help="Survey altitude in meters (default 12)")
+    p.add_argument("--alt", type=float, default=20.0, help="Survey altitude in meters (default 20)")
     p.add_argument(
         "--sweep-spacing",
         type=float,

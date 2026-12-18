@@ -827,7 +827,7 @@ class PiCommandBridge:
                 "--ctrl-port",
                 "14560",
                 "--model",
-                "models/yolo26n_640_ncnn_model",
+                "models/yolo26n_ncnn_model",
                 "--fps",
                 "6",
             ],

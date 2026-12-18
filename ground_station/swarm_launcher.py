@@ -591,6 +591,8 @@ class SwarmLauncherApp:
         }
         self._scout_vision_flags["--tilt"] = "-90.0"
         self._scout_vision_flags["--hfov"] = "94.4"
+        self._scout_vision_flags["--center-circle-ratio"] = "0.6"
+        self._scout_vision_flags["--center-only"] = "1"
 
         self._scout_sweep_flags: Dict[str, Any] = {
             flag: val for flag, _k, en, val, _h in rc.SCOUT_SWEEP_FLAG_SPEC if en and val != ""
@@ -601,6 +603,7 @@ class SwarmLauncherApp:
         }
         self._payload_vision_flags["--tilt"] = "-90.0"
         self._payload_vision_flags["--hfov"] = "94.4"
+        self._payload_vision_flags["--center-circle-ratio"] = "0.6"
 
         self._payload_delivery_flags: Dict[str, Any] = {
             flag: val for flag, _k, en, val, _h in rc.PAYLOAD_DELIVERY_FLAG_SPEC if en and val != ""

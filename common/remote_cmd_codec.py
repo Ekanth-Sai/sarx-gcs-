@@ -344,7 +344,7 @@ def parse_targets_chunk(frame: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 SCOUT_FLAG_SPEC = [
-    ("--model", "str", True, "models/yolo26n_640_ncnn_model", "YOLO model path"),
+    ("--model", "str", True, "models/yolo26n_ncnn_model", "YOLO model path"),
     ("--fps", "float", True, "6", "Target detection FPS"),
     ("--conf", "float", False, "0.25", "Confidence threshold"),
     ("--imgsz", "int", False, "640", "Inference image size"),
@@ -428,10 +428,10 @@ PERSON_SERVO_MISSION_FLAG_SPEC = [
 
 SCOUT_SWEEP_FLAG_SPEC = [
     ("--kml", "str", True, "cricket_ground.kml", "4-point enclosed region KML file"),
-    ("--alt", "float", True, "12.0", "Survey altitude (m)"),
+    ("--alt", "float", True, "20.0", "Survey altitude (m)"),
     ("--delay", "int", True, "10", "Countdown timer before launch (s)"),
     ("--vision-port", "int", True, "14560", "pi_scout_runner UDP control port"),
-    ("--sweep-spacing", "float", False, "0.0", "Sweep line spacing (m, 0=auto from alt/FOV)"),
+    ("--sweep-spacing", "float", True, "12.0", "Sweep line spacing (m, 0=auto from alt/FOV)"),
     ("--hfov", "float", False, "94.4", "Camera HFOV (deg) for auto sweep spacing"),
     ("--overlap", "float", False, "0.30", "Swath overlap fraction (0..0.7)"),
     ("--sweep-angle", "str", False, "auto", "Sweep heading deg or 'auto'"),

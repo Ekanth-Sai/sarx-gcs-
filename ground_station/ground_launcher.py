@@ -583,7 +583,7 @@ class SerialMavlinkBridge:
 
 
 class FlagEditorDialog(tk.Toplevel):
-    """Modal dialog to edit CLI flags; unchecked or blank flags are omitted."""
+    """Scrollable modal dialog to edit CLI flags; Apply/Cancel stay pinned at bottom."""
 
     def __init__(
         self,
@@ -595,23 +595,64 @@ class FlagEditorDialog(tk.Toplevel):
     ) -> None:
         super().__init__(parent)
         self.title(title)
-        self.resizable(False, False)
+        self.resizable(True, True)
         self.transient(parent)
         self.grab_set()
         self._spec = spec
         self._on_apply = on_apply
         self._rows: Dict[str, Tuple[tk.BooleanVar, tk.StringVar, str]] = {}
 
-        body = ttk.Frame(self, padding=10)
-        body.pack(fill="both", expand=True)
+        outer = ttk.Frame(self, padding=10)
+        outer.pack(fill="both", expand=True)
 
         ttk.Label(
-            body,
+            outer,
             text="Only checked flags with non-empty values are passed to the Pi script.",
             foreground="#555555",
-        ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 8))
+        ).pack(anchor="w", pady=(0, 6))
 
-        for r_idx, (flag, kind, _def_en, def_val, help_txt) in enumerate(spec, start=1):
+        # Fixed bottom button bar (packed before canvas so it is never pushed off-screen)
+        btns = ttk.Frame(outer)
+        btns.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right", padx=(6, 0))
+        ttk.Button(btns, text="Apply", command=self._apply).pack(side="right")
+
+        # Scrollable container for flag rows
+        list_wrap = ttk.Frame(outer)
+        list_wrap.pack(fill="both", expand=True)
+
+        canvas = tk.Canvas(list_wrap, highlightthickness=0)
+        vscroll = ttk.Scrollbar(list_wrap, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=vscroll.set)
+        vscroll.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+
+        body = ttk.Frame(canvas, padding=(0, 2, 8, 2))
+        win_id = canvas.create_window((0, 0), window=body, anchor="nw")
+
+        def _on_body_configure(_event: Any) -> None:
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def _on_canvas_configure(event: Any) -> None:
+            canvas.itemconfigure(win_id, width=max(event.width, body.winfo_reqwidth()))
+
+        body.bind("<Configure>", _on_body_configure)
+        canvas.bind("<Configure>", _on_canvas_configure)
+
+        def _on_mousewheel(event: Any) -> None:
+            if not canvas.winfo_exists():
+                return
+            delta = -1 * int(event.delta / 120) if getattr(event, "delta", 0) else 0
+            if delta == 0 and getattr(event, "num", None) in (4, 5):
+                delta = -1 if event.num == 4 else 1
+            if delta != 0:
+                canvas.yview_scroll(delta, "units")
+
+        canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", _on_mousewheel))
+        canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+        self.bind("<Destroy>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+
+        for r_idx, (flag, kind, _def_en, def_val, help_txt) in enumerate(spec):
             is_set = flag in current_values and current_values[flag] is not None
             en_var = tk.BooleanVar(value=is_set)
             val_str = str(current_values[flag]) if is_set else str(def_val)
@@ -633,10 +674,17 @@ class FlagEditorDialog(tk.Toplevel):
             )
             self._rows[flag] = (en_var, val_var, kind)
 
-        btns = ttk.Frame(body)
-        btns.grid(row=len(spec) + 1, column=0, columnspan=3, sticky="e", pady=(10, 0))
-        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right", padx=(6, 0))
-        ttk.Button(btns, text="Apply", command=self._apply).pack(side="right")
+        self.update_idletasks()
+        req_w = body.winfo_reqwidth() + vscroll.winfo_reqwidth() + 36
+        req_h = body.winfo_reqheight() + 95
+        max_w = int(self.winfo_screenwidth() * 0.90)
+        max_h = int(self.winfo_screenheight() * 0.78)
+        win_w = min(max(req_w, 580), max_w)
+        win_h = min(max(req_h, 240), max_h)
+        pos_x = max(20, (self.winfo_screenwidth() - win_w) // 2)
+        pos_y = max(20, (self.winfo_screenheight() - win_h) // 2)
+        self.geometry(f"{win_w}x{win_h}+{pos_x}+{pos_y}")
+        self.minsize(520, 220)
 
     def _apply(self) -> None:
         out: Dict[str, Any] = {}
