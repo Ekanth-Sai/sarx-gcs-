@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+<Document>
+  <name>Sweep (boundary_cricket_ground.kml)</name>
+  <Placemark>
+    <name>WP1</name>
+    <Point>
+      <coordinates>78.36636781,17.51933612,20.00</coordinates>
+    </Point>
+  </Placemark>
+  <Placemark>
+    <name>WP2</name>
+    <Point>
+      <coordinates>78.36658839,17.51933702,20.00</coordinates>
+    </Point>
+  </Placemark>
+  <Placemark>
+    <name>WP3</name>
+    <Point>
+      <coordinates>78.36658799,17.51937111,20.00</coordinates>
+    </Point>
+  </Placemark>
+  <Placemark>
+    <name>WP4</name>
+    <Point>
+      <coordinates>78.36637041,17.51937022,20.00</coordinates>
+    </Point>
+  </Placemark>
+  <Placemark>
+    <name>WP5</name>
+    <Point>
+      <coordinates>78.36637302,17.51940433,20.00</coordinates>
+    </Point>
+  </Placemark>
+  <Placemark>
+    <name>WP6</name>
+    <Point>
+      <coordinates>78.36658759,17.51940521,20.00</coordinates>
+    </Point>
+  </Placemark>
+  <Placemark>
+    <name>WP7</name>
+    <Point>
+      <coordinates>78.36658719,17.51943930,20.00</coordinates>
+    </Point>
+  </Placemark>
+  <Placemark>
+    <name>WP8</name>
+    <Point>
+      <coordinates>78.36637562,17.51943843,20.00</coordinates>
+    </Point>
+  </Placemark>
+  <Placemark>
+    <name>WP9</name>
+    <Point>
+      <coordinates>78.36637823,17.51947254,20.00</coordinates>
+    </Point>
+  </Placemark>
+  <Placemark>
+    <name>WP10</name>
+    <Point>
+      <coordinates>78.36658679,17.51947339,20.00</coordinates>
+    </Point>
+  </Placemark>
+</Document>
+</kml>

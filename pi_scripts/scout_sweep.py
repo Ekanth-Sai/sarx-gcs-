@@ -1,27 +1,32 @@
 #!/usr/bin/env python3
 """Scout Drone Area-Sweep Mission Script.
 
-Takes a 4-point (or N-point) boundary .kml file defining an enclosed region,
-generates a lawnmower coverage grid inside that region, and flies the entire
-sweep continuously in GUIDED mode using Pixhawk's configured cruise speed.
+Flies an ordered waypoint .kml path (or auto-plans a coverage grid when
+--plan-grid is passed or the KML contains a <Polygon>) in GUIDED mode.
+
+At every corner/turn waypoint (or final strip endpoint), the Scout executes:
+  1. Reach waypoint within --accept-radius and decelerate (<= --settle-speed)
+  2. Hold in place for --corner-delay seconds
+  3. Yaw in place toward the next waypoint until heading aligns (<= --yaw-tol)
+  4. Pause briefly (--post-yaw-delay) and then fly forward along the next leg
 
 While flying, it runs/polls pi_scout_runner.py on --vision-port (14560).
-Whenever a person is confirmed by vision, the survivor coordinate is logged
-and saved to scout_survivors.json (and relayed reliably to the Ground Station
-by pi_cmd_bridge.py) without interrupting or stopping the Scout drone's sweep.
+Confirmed survivor coordinates are logged and saved to scout_survivors.json
+without interrupting the sweep.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import signal
 import socket
 import sys
 import threading
 import time
-from typing import Dict, List, Optional, Set, Tuple
+from typing import List, Optional, Set, Tuple
 
 os.environ.setdefault("MAVLINK20", "1")
 
@@ -29,15 +34,73 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from kml_coverage import generate_coverage_plan  # noqa: E402
+from kml_coverage import (  # noqa: E402
+    generate_coverage_plan,
+    parse_kml_boundary_with_kind,
+)
 from saketh_servo import (  # noqa: E402
     MavClient,
     Waypoint,
     check_guided_and_armed,
     haversine_m,
     mav_result_name,
+    parse_kml,
     parse_lat_lon,
 )
+
+
+def bearing_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Initial compass bearing in degrees [0, 360) clockwise from North."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dl = math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+
+
+def angle_diff_deg(from_deg: float, to_deg: float) -> float:
+    """Signed shortest angular difference (to_deg - from_deg) in (-180, 180]."""
+    diff = (to_deg - from_deg + 180.0) % 360.0 - 180.0
+    return 180.0 if diff == -180.0 else diff
+
+
+def classify_corner_transition(
+    wps: List[Waypoint],
+    idx: int,
+    turn_angle_deg: float = 15.0,
+    entry_latlon: Optional[Tuple[float, float]] = None,
+) -> Tuple[bool, Optional[float]]:
+    """Determine whether waypoint `idx` requires a corner stop+yaw and return next bearing.
+
+    Returns:
+        (is_corner, next_bearing_deg)
+    """
+    if idx >= len(wps) - 1:
+        return True, None
+
+    cur = wps[idx]
+    nxt = wps[idx + 1]
+    if haversine_m(cur.lat, cur.lon, nxt.lat, nxt.lon) < 0.2:
+        return False, None
+
+    out_brg = bearing_deg(cur.lat, cur.lon, nxt.lat, nxt.lon)
+
+    if idx == 0:
+        if (
+            entry_latlon is not None
+            and haversine_m(entry_latlon[0], entry_latlon[1], cur.lat, cur.lon) > 0.5
+        ):
+            in_brg = bearing_deg(entry_latlon[0], entry_latlon[1], cur.lat, cur.lon)
+            return abs(angle_diff_deg(in_brg, out_brg)) >= turn_angle_deg, out_brg
+        return True, out_brg
+
+    prev = wps[idx - 1]
+    if haversine_m(prev.lat, prev.lon, cur.lat, cur.lon) < 0.2:
+        return True, out_brg
+
+    in_brg = bearing_deg(prev.lat, prev.lon, cur.lat, cur.lon)
+    turn = abs(angle_diff_deg(in_brg, out_brg))
+    return turn >= turn_angle_deg, out_brg
 
 
 class ScoutVisionClient:
@@ -62,7 +125,9 @@ class ScoutVisionClient:
                 self.active = bool(reply.get("active", False))
                 raw_all = reply.get("all_survivors")
                 if isinstance(raw_all, list):
-                    self.all_survivors = [dict(s) for s in raw_all if isinstance(s, dict)]
+                    self.all_survivors = [
+                        dict(s) for s in raw_all if isinstance(s, dict)
+                    ]
                 self._last_ok = time.time()
                 return True
             except Exception:
@@ -77,7 +142,9 @@ class ScoutVisionClient:
     def start(self) -> None:
         with self._lock:
             self.all_survivors = []
-        threading.Thread(target=self.send_cmd_sync, args=("start",), daemon=True).start()
+        threading.Thread(
+            target=self.send_cmd_sync, args=("start",), daemon=True
+        ).start()
 
     def stop(self) -> None:
         self.send_cmd_sync("stop")
@@ -86,7 +153,9 @@ class ScoutVisionClient:
         now = time.time()
         if now - self._last_poll >= interval_s:
             self._last_poll = now
-            threading.Thread(target=self.send_cmd_sync, args=("status",), daemon=True).start()
+            threading.Thread(
+                target=self.send_cmd_sync, args=("status",), daemon=True
+            ).start()
 
 
 def _save_survivors_snapshot(out_path: str, survivors: List[dict]) -> None:
@@ -102,24 +171,17 @@ def _save_survivors_snapshot(out_path: str, survivors: List[dict]) -> None:
     os.replace(tmp, out_path)
 
 
-def run_mission(args: argparse.Namespace) -> int:
-    if not os.path.exists(args.kml):
-        print(f"[error] KML file not found: {args.kml}")
-        return 1
+def _load_sweep_waypoints(
+    args: argparse.Namespace, launch_pt: Optional[Tuple[float, float]]
+) -> Tuple[List[Waypoint], str]:
+    """Load ordered sweep waypoints directly or plan coverage from a boundary KML."""
+    _, is_polygon = parse_kml_boundary_with_kind(args.kml)
+    use_planner = bool(args.plan_grid) or (is_polygon and not args.raw_waypoints)
 
-    launch_pt: Optional[Tuple[float, float]] = parse_lat_lon(args.launch) if args.launch else None
-    land_pt: Optional[Tuple[float, float]] = parse_lat_lon(args.land) if args.land else None
-    if args.land_at_launch and land_pt is None:
-        if launch_pt is None:
-            print("[error] --land-at-launch requires --launch LAT,LON")
-            return 1
-        land_pt = launch_pt
-
-    sweep_angle: Optional[float] = None
-    if str(args.sweep_angle).strip().lower() not in ("", "auto"):
-        sweep_angle = float(args.sweep_angle)
-
-    try:
+    if use_planner:
+        sweep_angle: Optional[float] = None
+        if str(args.sweep_angle).strip().lower() not in ("", "auto"):
+            sweep_angle = float(args.sweep_angle)
         plan = generate_coverage_plan(
             kml_path=args.kml,
             alt_m=args.alt,
@@ -129,25 +191,80 @@ def run_mission(args: argparse.Namespace) -> int:
             sweep_angle_deg=sweep_angle,
             wp_spacing_m=args.wp_spacing,
             start_latlon=launch_pt,
+            edge_margin_m=args.edge_margin,
         )
-    except Exception as exc:
-        print(f"[error] Failed to generate coverage grid from {args.kml}: {exc}")
+        wps = [
+            Waypoint(lat=lat, lon=lon, alt=args.alt)
+            for lat, lon in plan.waypoints_latlon
+        ]
+        summary = (
+            f"Generated coverage grid ({plan.strip_count} strips, "
+            f"area={plan.area_m2:.1f} m^2, spacing={plan.spacing_m:.2f} m, "
+            f"angle={plan.sweep_angle_deg:.1f} deg, dist={plan.total_distance_m:.1f} m)"
+        )
+        return wps, summary
+
+    wps = parse_kml(args.kml, args.alt, use_kml_alt=args.use_kml_alt)
+    if not wps:
+        raise ValueError(f"No waypoints found in KML '{args.kml}'")
+    total_dist = sum(
+        haversine_m(wps[i - 1].lat, wps[i - 1].lon, wps[i].lat, wps[i].lon)
+        for i in range(1, len(wps))
+    )
+    summary = f"Ordered waypoint KML ({len(wps)} waypoints, dist={total_dist:.1f} m)"
+    return wps, summary
+
+
+def run_mission(args: argparse.Namespace) -> int:
+    if not os.path.exists(args.kml):
+        print(f"[error] KML file not found: {args.kml}")
         return 1
 
-    sweep_wps = [Waypoint(lat=lat, lon=lon, alt=args.alt) for lat, lon in plan.waypoints_latlon]
+    launch_pt: Optional[Tuple[float, float]] = (
+        parse_lat_lon(args.launch) if args.launch else None
+    )
+    land_pt: Optional[Tuple[float, float]] = (
+        parse_lat_lon(args.land) if args.land else None
+    )
+    if args.land_at_launch and land_pt is None:
+        if launch_pt is None:
+            print("[error] --land-at-launch requires --launch LAT,LON")
+            return 1
+        land_pt = launch_pt
+
+    corner_delay = (
+        float(args.dwell) if args.dwell is not None else float(args.corner_delay)
+    )
+
+    try:
+        sweep_wps, plan_summary = _load_sweep_waypoints(args, launch_pt)
+    except Exception as exc:
+        print(f"[error] Failed to load sweep waypoints from {args.kml}: {exc}")
+        return 1
 
     print("=" * 64)
-    print("  SCOUT DRONE — ENCLOSED REGION COVERAGE SWEEP")
+    print("  SCOUT DRONE — CORNER-YAW SWEEP MISSION")
     print("=" * 64)
-    print(f"  KML Boundary   : {args.kml} ({len(plan.boundary_latlon)} vertices)")
-    print(f"  Enclosed Area  : {plan.area_m2:.1f} m^2")
-    print(f"  Sweep Angle    : {plan.sweep_angle_deg:.1f} deg")
-    print(f"  Sweep Spacing  : {plan.spacing_m:.2f} m")
-    print(f"  Path Length    : {plan.total_distance_m:.1f} m ({len(sweep_wps)} waypoints)")
-    print(f"  Cruise Alt     : {args.alt:.1f} m (speed: Pixhawk WPNAV/GUIDED default)")
-    print(f"  Accept Radius  : {args.accept_radius:.1f} m")
+    print(f"  KML File       : {args.kml}")
+    print(f"  Plan Source    : {plan_summary}")
+    print(
+        f"  Cruise Alt     : {args.alt:.1f} m | Speed: "
+        f"{f'{args.speed:.1f} m/s' if args.speed > 0 else 'Pixhawk WPNAV default'}"
+    )
+    print(
+        f"  Corner Rule    : r<={args.accept_radius:.1f}m | v<={args.settle_speed:.1f}m/s | "
+        f"delay={corner_delay:.1f}s -> yaw (tol {args.yaw_tol:.0f} deg) -> +{args.post_yaw_delay:.1f}s"
+    )
     for i, wp in enumerate(sweep_wps, 1):
-        print(f"    WP {i:2d}: lat={wp.lat:.7f}, lon={wp.lon:.7f}, alt={wp.alt:.1f}m")
+        extra = ""
+        if i > 1:
+            p = sweep_wps[i - 2]
+            d = haversine_m(p.lat, p.lon, wp.lat, wp.lon)
+            b = bearing_deg(p.lat, p.lon, wp.lat, wp.lon)
+            extra = f" | leg={d:5.1f}m @ {b:5.1f} deg"
+        print(
+            f"    WP {i:2d}: lat={wp.lat:.7f}, lon={wp.lon:.7f}, alt={wp.alt:.1f}m{extra}"
+        )
     if land_pt is not None:
         print(f"  Land Coord     : lat={land_pt[0]:.7f}, lon={land_pt[1]:.7f}")
     else:
@@ -172,7 +289,9 @@ def run_mission(args: argparse.Namespace) -> int:
 
         vision = ScoutVisionClient(args.vision_port)
         if vision.send_cmd_sync("status"):
-            print(f"[vision] Connected to pi_scout_runner on UDP 127.0.0.1:{args.vision_port}")
+            print(
+                f"[vision] Connected to pi_scout_runner on UDP 127.0.0.1:{args.vision_port}"
+            )
         else:
             print(
                 f"[warn] pi_scout_runner not responding on UDP 127.0.0.1:{args.vision_port}. "
@@ -183,15 +302,18 @@ def run_mission(args: argparse.Namespace) -> int:
         tlm = mav.snapshot()
         print(
             f"[tlm] GPS fix={tlm.fix_type}, sats={tlm.satellites}, hdop={tlm.hdop:.2f}, "
+            f"hdg={f'{tlm.hdg_deg:.1f}' if tlm.hdg_deg is not None else 'N/A'}, "
             f"batt={tlm.battery_remaining}%, mode={tlm.mode}, armed={tlm.armed}"
         )
 
         if args.dry_run:
-            print("[dry-run] Coverage grid & links verified. Exiting without arming.")
+            print("[dry-run] Waypoints & links verified. Exiting without arming.")
             return 0
 
         if args.delay > 0:
-            print(f"\n[countdown] Starting Scout Sweep in {args.delay} seconds (Ctrl+C to abort)...")
+            print(
+                f"\n[countdown] Starting Scout Sweep in {args.delay} seconds (Ctrl+C to abort)..."
+            )
             try:
                 for sec in range(args.delay, 0, -1):
                     print(f"  T-{sec:2d}s ...", flush=True)
@@ -215,7 +337,9 @@ def run_mission(args: argparse.Namespace) -> int:
                 and tlm.lon != 0.0
             ):
                 break
-            if (not tlm.gps_seen or not tlm.global_pos_seen) and time.time() - last_stream_req >= 4.0:
+            if (
+                not tlm.gps_seen or not tlm.global_pos_seen
+            ) and time.time() - last_stream_req >= 4.0:
                 last_stream_req = time.time()
                 mav.request_streams()
             print(
@@ -239,7 +363,9 @@ def run_mission(args: argparse.Namespace) -> int:
             samples = [(tlm.lat, tlm.lon)]
         takeoff_lat = sum(p[0] for p in samples) / len(samples)
         takeoff_lon = sum(p[1] for p in samples) / len(samples)
-        print(f"[takeoff] Stored takeoff coordinate: lat={takeoff_lat:.7f}, lon={takeoff_lon:.7f}")
+        print(
+            f"[takeoff] Stored takeoff coordinate: lat={takeoff_lat:.7f}, lon={takeoff_lon:.7f}"
+        )
 
         land_wp = (
             Waypoint(land_pt[0], land_pt[1], args.alt)
@@ -249,12 +375,16 @@ def run_mission(args: argparse.Namespace) -> int:
 
         # Safety distance & altitude checks
         if args.alt <= 0.0 or args.alt > args.max_alt:
-            print(f"[error] Cruise alt {args.alt:.1f}m out of range (0, {args.max_alt:.1f}m].")
+            print(
+                f"[error] Cruise alt {args.alt:.1f}m out of range (0, {args.max_alt:.1f}m]."
+            )
             return 1
         for i, wp in enumerate(sweep_wps + [land_wp], 1):
             d = haversine_m(takeoff_lat, takeoff_lon, wp.lat, wp.lon)
             if d > args.max_wp_dist:
-                print(f"[error] Waypoint {i} is {d:.0f}m away (> max {args.max_wp_dist:.0f}m). Aborting.")
+                print(
+                    f"[error] Waypoint {i} is {d:.0f}m away (> max {args.max_wp_dist:.0f}m). Aborting."
+                )
                 return 1
 
         # Switch to GUIDED and ARM
@@ -268,7 +398,9 @@ def run_mission(args: argparse.Namespace) -> int:
                     break
                 time.sleep(0.2)
             if tlm.mode.upper() != "GUIDED":
-                print(f"[error] Failed to enter GUIDED (current={tlm.mode}). Aborting.")
+                print(
+                    f"[error] Failed to enter GUIDED (current={tlm.mode}). Aborting."
+                )
                 return 1
 
         if not tlm.armed:
@@ -281,7 +413,9 @@ def run_mission(args: argparse.Namespace) -> int:
                     break
                 if tlm.last_arm_ack_result not in (None, 0, 5):
                     time.sleep(0.3)
-                    print(f"[error] Arm rejected ({mav_result_name(tlm.last_arm_ack_result)}).")
+                    print(
+                        f"[error] Arm rejected ({mav_result_name(tlm.last_arm_ack_result)})."
+                    )
                     return 1
                 time.sleep(0.2)
             if not tlm.armed:
@@ -302,7 +436,9 @@ def run_mission(args: argparse.Namespace) -> int:
                 return 1
             if tlm.last_takeoff_ack_result not in (None, 0, 5):
                 time.sleep(0.3)
-                print(f"[error] Takeoff rejected ({mav_result_name(tlm.last_takeoff_ack_result)}) -> LAND.")
+                print(
+                    f"[error] Takeoff rejected ({mav_result_name(tlm.last_takeoff_ack_result)}) -> LAND."
+                )
                 mav.land()
                 return 1
             if tlm.rel_alt >= 0.95 * args.alt:
@@ -315,26 +451,62 @@ def run_mission(args: argparse.Namespace) -> int:
                 return 1
             time.sleep(0.1)
 
+        if args.speed > 0.0:
+            print(f"[sweep] Setting groundspeed to {args.speed:.1f} m/s...")
+            mav.set_speed(args.speed)
+
         if launch_pt is not None:
             tlm = mav.snapshot()
-            if haversine_m(tlm.lat, tlm.lon, launch_pt[0], launch_pt[1]) > args.accept_radius:
+            if (
+                haversine_m(tlm.lat, tlm.lon, launch_pt[0], launch_pt[1])
+                > args.accept_radius
+            ):
                 print("[launch-wp] Moving to --launch coordinate...")
+                launch_brg = bearing_deg(tlm.lat, tlm.lon, launch_pt[0], launch_pt[1])
                 while True:
                     tlm = mav.snapshot()
                     ok, guided_lost = check_guided_and_armed(tlm, guided_lost)
                     if not ok:
                         return 1
-                    mav.goto(launch_pt[0], launch_pt[1], args.alt)
-                    if haversine_m(tlm.lat, tlm.lon, launch_pt[0], launch_pt[1]) <= args.accept_radius:
+                    mav.goto_with_yaw(launch_pt[0], launch_pt[1], args.alt, launch_brg)
+                    if (
+                        haversine_m(tlm.lat, tlm.lon, launch_pt[0], launch_pt[1])
+                        <= args.accept_radius
+                    ):
                         break
                     time.sleep(0.1)
 
-        # Continuous region sweep — mark survivors without stopping
+        # Sweep loop: MOVING -> SETTLING -> DWELL -> YAWING -> POST_YAW -> MOVING
         seen_ids: Set[int] = set()
         _save_survivors_snapshot(survivors_out_path, [])
+
+        tlm = mav.snapshot()
+        entry_latlon = (tlm.lat, tlm.lon)
+        if haversine_m(tlm.lat, tlm.lon, sweep_wps[0].lat, sweep_wps[0].lon) > 0.5:
+            active_yaw_deg: Optional[float] = bearing_deg(
+                tlm.lat, tlm.lon, sweep_wps[0].lat, sweep_wps[0].lon
+            )
+        elif len(sweep_wps) >= 2:
+            active_yaw_deg = bearing_deg(
+                sweep_wps[0].lat,
+                sweep_wps[0].lon,
+                sweep_wps[1].lat,
+                sweep_wps[1].lon,
+            )
+        else:
+            active_yaw_deg = tlm.hdg_deg
+
         wp_idx = 0
+        state = "MOVING"
+        locked_yaw = active_yaw_deg if active_yaw_deg is not None else 0.0
+        target_yaw = locked_yaw
+        next_yaw: Optional[float] = None
+        state_ts = time.time()
         dwell_until = 0.0
+        yaw_ok_streak = 0
         last_log = 0.0
+
+        print(f"[sweep] Proceeding to WP 1/{len(sweep_wps)}...")
 
         while wp_idx < len(sweep_wps):
             tlm = mav.snapshot()
@@ -362,28 +534,126 @@ def run_mission(args: argparse.Namespace) -> int:
                 _save_survivors_snapshot(survivors_out_path, confirmed)
 
             wp = sweep_wps[wp_idx]
-            mav.goto(wp.lat, wp.lon, wp.alt)
+            now = time.time()
             d = haversine_m(tlm.lat, tlm.lon, wp.lat, wp.lon)
-            alt_ok = abs(tlm.rel_alt - wp.alt) <= max(2.0, args.accept_radius)
+            alt_ok = abs(tlm.rel_alt - wp.alt) <= max(1.5, args.accept_radius)
 
-            if time.time() - last_log >= 1.5:
-                last_log = time.time()
+            if state == "MOVING":
+                if active_yaw_deg is not None:
+                    mav.goto_with_yaw(wp.lat, wp.lon, wp.alt, active_yaw_deg)
+                else:
+                    mav.goto(wp.lat, wp.lon, wp.alt)
+
+                if d <= args.accept_radius and alt_ok:
+                    is_corner, nxt_brg = classify_corner_transition(
+                        sweep_wps,
+                        wp_idx,
+                        turn_angle_deg=args.turn_angle_deg,
+                        entry_latlon=entry_latlon,
+                    )
+                    if not is_corner and wp_idx < len(sweep_wps) - 1:
+                        wp_idx += 1
+                        if nxt_brg is not None:
+                            active_yaw_deg = nxt_brg
+                    else:
+                        locked_yaw = (
+                            active_yaw_deg
+                            if active_yaw_deg is not None
+                            else (tlm.hdg_deg if tlm.hdg_deg is not None else 0.0)
+                        )
+                        next_yaw = nxt_brg
+                        state = "SETTLING"
+                        state_ts = now
+                        print(
+                            f"[sweep] Reached WP {wp_idx + 1}/{len(sweep_wps)} "
+                            f"(d={d:.2f}m, v={tlm.groundspeed_ms:.2f}m/s) -> settling"
+                        )
+
+            elif state == "SETTLING":
+                mav.goto_with_yaw(wp.lat, wp.lon, wp.alt, locked_yaw)
+                if (
+                    tlm.groundspeed_ms <= args.settle_speed
+                    or (now - state_ts) >= args.settle_timeout
+                ):
+                    if corner_delay > 0.0:
+                        state = "DWELL"
+                        dwell_until = now + corner_delay
+                        print(
+                            f"[sweep] Settled at WP {wp_idx + 1}/{len(sweep_wps)} "
+                            f"(v={tlm.groundspeed_ms:.2f}m/s) -> holding {corner_delay:.1f}s"
+                        )
+                    elif wp_idx >= len(sweep_wps) - 1 or next_yaw is None:
+                        wp_idx += 1
+                        state = "MOVING"
+                    else:
+                        target_yaw = next_yaw
+                        yaw_ok_streak = 0
+                        state = "YAWING"
+                        state_ts = now
+                        print(
+                            f"[sweep] Yawing at WP {wp_idx + 1}/{len(sweep_wps)} -> "
+                            f"{target_yaw:.1f} deg (towards WP {wp_idx + 2})"
+                        )
+
+            elif state == "DWELL":
+                mav.goto_with_yaw(wp.lat, wp.lon, wp.alt, locked_yaw)
+                if now >= dwell_until:
+                    if wp_idx >= len(sweep_wps) - 1 or next_yaw is None:
+                        wp_idx += 1
+                        state = "MOVING"
+                    else:
+                        target_yaw = next_yaw
+                        yaw_ok_streak = 0
+                        state = "YAWING"
+                        state_ts = now
+                        print(
+                            f"[sweep] Yawing at WP {wp_idx + 1}/{len(sweep_wps)} -> "
+                            f"{target_yaw:.1f} deg (towards WP {wp_idx + 2})"
+                        )
+
+            elif state == "YAWING":
+                mav.goto_with_yaw(wp.lat, wp.lon, wp.alt, target_yaw)
+                if tlm.hdg_deg is not None:
+                    yaw_err = abs(angle_diff_deg(tlm.hdg_deg, target_yaw))
+                    yaw_ok_streak = yaw_ok_streak + 1 if yaw_err <= args.yaw_tol else 0
+                    aligned = (yaw_ok_streak >= 3) or (
+                        (now - state_ts) >= args.yaw_timeout
+                    )
+                else:
+                    aligned = (now - state_ts) >= min(2.0, args.yaw_timeout)
+
+                if aligned:
+                    if args.post_yaw_delay > 0.0:
+                        state = "POST_YAW"
+                        dwell_until = now + args.post_yaw_delay
+                    else:
+                        active_yaw_deg = target_yaw
+                        wp_idx += 1
+                        state = "MOVING"
+                        print(
+                            f"[sweep] Moving to WP {wp_idx + 1}/{len(sweep_wps)} "
+                            f"(hdg={target_yaw:.1f} deg)"
+                        )
+
+            elif state == "POST_YAW":
+                mav.goto_with_yaw(wp.lat, wp.lon, wp.alt, target_yaw)
+                if now >= dwell_until:
+                    active_yaw_deg = target_yaw
+                    wp_idx += 1
+                    state = "MOVING"
+                    print(
+                        f"[sweep] Moving to WP {wp_idx + 1}/{len(sweep_wps)} "
+                        f"(hdg={target_yaw:.1f} deg)"
+                    )
+
+            if now - last_log >= 1.5 and wp_idx < len(sweep_wps):
+                last_log = now
+                hdg_txt = f"{tlm.hdg_deg:.0f}" if tlm.hdg_deg is not None else "N/A"
                 print(
-                    f"[sweep] WP {wp_idx + 1}/{len(sweep_wps)} | d={d:.1f}m | "
+                    f"[sweep] [{state:8s}] WP {wp_idx + 1}/{len(sweep_wps)} | "
+                    f"d={d:.1f}m | v={tlm.groundspeed_ms:.1f}m/s | hdg={hdg_txt} | "
                     f"alt={tlm.rel_alt:.1f}m | survivors={len(seen_ids)}"
                 )
-
-            if d <= args.accept_radius and alt_ok:
-                if dwell_until == 0.0:
-                    if args.dwell > 0:
-                        dwell_until = time.time() + args.dwell
-                    else:
-                        wp_idx += 1
-                elif time.time() >= dwell_until:
-                    dwell_until = 0.0
-                    wp_idx += 1
-            elif dwell_until > 0.0 and d > args.accept_radius * 1.5:
-                dwell_until = 0.0
 
             time.sleep(0.1)
 
@@ -391,17 +661,28 @@ def run_mission(args: argparse.Namespace) -> int:
         vision.send_cmd_sync("status")
         final_survivors = vision.get_confirmed_survivors()
         _save_survivors_snapshot(survivors_out_path, final_survivors)
-        print(f"\n[sweep] Area coverage complete! Total survivors marked: {len(final_survivors)}")
+        print(
+            f"\n[sweep] Area coverage complete! Total survivors marked: {len(final_survivors)}"
+        )
 
         # Return to launch/land and LAND
         print(f"[rtl] Returning to ({land_wp.lat:.7f}, {land_wp.lon:.7f})...")
+        tlm = mav.snapshot()
+        rtl_yaw = (
+            bearing_deg(tlm.lat, tlm.lon, land_wp.lat, land_wp.lon)
+            if haversine_m(tlm.lat, tlm.lon, land_wp.lat, land_wp.lon) > 0.5
+            else active_yaw_deg
+        )
         settle_until = 0.0
         while True:
             tlm = mav.snapshot()
             ok, guided_lost = check_guided_and_armed(tlm, guided_lost)
             if not ok:
                 return 1
-            mav.goto(land_wp.lat, land_wp.lon, land_wp.alt)
+            if rtl_yaw is not None:
+                mav.goto_with_yaw(land_wp.lat, land_wp.lon, land_wp.alt, rtl_yaw)
+            else:
+                mav.goto(land_wp.lat, land_wp.lon, land_wp.alt)
             d_land = haversine_m(tlm.lat, tlm.lon, land_wp.lat, land_wp.lon)
             if time.time() - last_log >= 1.5:
                 last_log = time.time()
@@ -427,7 +708,9 @@ def run_mission(args: argparse.Namespace) -> int:
             if mode_upper == "LAND":
                 saw_land = True
             elif (saw_land and mode_upper) or (
-                mode_upper and mode_upper not in ("GUIDED", "LAND") and (now - land_start) >= 1.0
+                mode_upper
+                and mode_upper not in ("GUIDED", "LAND")
+                and (now - land_start) >= 1.0
             ):
                 print(f"[land] Mode changed to {tlm.mode}; exiting.")
                 break
@@ -455,38 +738,152 @@ def run_mission(args: argparse.Namespace) -> int:
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Scout Drone 4-Point KML Area-Coverage Sweep Runner")
-    p.add_argument("--kml", required=True, help="Path to 4-point enclosed region .kml file")
-    p.add_argument("--alt", type=float, default=20.0, help="Survey altitude in meters (default 20)")
+    p = argparse.ArgumentParser(
+        description="Scout Drone Area-Sweep Runner (with Corner Delay & Explicit Yaw)"
+    )
+    p.add_argument(
+        "--kml",
+        required=True,
+        help="Ordered waypoint .kml file (or boundary .kml when --plan-grid or <Polygon>)",
+    )
+    p.add_argument("--alt", type=float, default=15.0, help="Survey altitude in meters")
+    p.add_argument(
+        "--speed",
+        type=float,
+        default=0.0,
+        help="Optional survey groundspeed in m/s (0 = Pixhawk WPNAV default)",
+    )
+    p.add_argument(
+        "--accept-radius",
+        type=float,
+        default=1.5,
+        help="Waypoint arrival radius in meters (default 1.5)",
+    )
+    p.add_argument(
+        "--corner-delay",
+        type=float,
+        default=2.5,
+        help="Hover delay at corner waypoints before yawing in s (default 2.5)",
+    )
+    p.add_argument(
+        "--post-yaw-delay",
+        type=float,
+        default=0.5,
+        help="Brief settle after yaw alignment before moving forward in s (default 0.5)",
+    )
+    p.add_argument(
+        "--settle-speed",
+        type=float,
+        default=0.5,
+        help="Max groundspeed (m/s) considered stopped at a corner (default 0.5)",
+    )
+    p.add_argument(
+        "--settle-timeout",
+        type=float,
+        default=4.0,
+        help="Max wait for deceleration at a corner in s (default 4.0)",
+    )
+    p.add_argument(
+        "--yaw-tol",
+        type=float,
+        default=8.0,
+        help="Heading alignment tolerance in degrees (default 8.0)",
+    )
+    p.add_argument(
+        "--yaw-timeout",
+        type=float,
+        default=8.0,
+        help="Max wait for yaw alignment at a corner in s (default 8.0)",
+    )
+    p.add_argument(
+        "--turn-angle-deg",
+        type=float,
+        default=15.0,
+        help="Minimum heading change (deg) treated as a corner turn (default 15.0)",
+    )
+    p.add_argument(
+        "--dwell",
+        type=float,
+        default=None,
+        help=argparse.SUPPRESS,
+    )
+    p.add_argument(
+        "--plan-grid",
+        action="store_true",
+        help="Force generating lawnmower coverage grid from a boundary .kml",
+    )
+    p.add_argument(
+        "--raw-waypoints",
+        action="store_true",
+        help="Force treating KML coordinates as raw ordered waypoints",
+    )
+    p.add_argument(
+        "--use-kml-alt",
+        action="store_true",
+        help="Honor positive waypoint altitudes in KML instead of --alt",
+    )
     p.add_argument(
         "--sweep-spacing",
         type=float,
         default=0.0,
-        help="Meters between sweep lines (0 = auto-compute from --alt and --hfov)",
+        help="(With --plan-grid) Meters between sweep lines (0 = auto)",
     )
-    p.add_argument("--hfov", type=float, default=94.4, help="Camera HFOV in degrees for auto spacing")
-    p.add_argument("--overlap", type=float, default=0.30, help="Swath overlap fraction 0..0.75 (default 0.30)")
-    p.add_argument("--sweep-angle", default="auto", help="Sweep direction in deg or 'auto' (longest edge)")
+    p.add_argument(
+        "--hfov",
+        type=float,
+        default=94.4,
+        help="(With --plan-grid) Camera HFOV in degrees",
+    )
+    p.add_argument(
+        "--overlap",
+        type=float,
+        default=0.30,
+        help="(With --plan-grid) Swath overlap fraction 0..0.75",
+    )
+    p.add_argument(
+        "--sweep-angle",
+        default="auto",
+        help="(With --plan-grid) Sweep direction in deg or 'auto'",
+    )
     p.add_argument(
         "--wp-spacing",
         type=float,
         default=0.0,
-        help="Optional intermediate waypoint spacing along legs in meters (0 = corners only)",
+        help="(With --plan-grid) Intermediate WP spacing along legs in m",
+    )
+    p.add_argument(
+        "--edge-margin",
+        type=float,
+        default=0.0,
+        help="(With --plan-grid) Inward edge margin in m (default 0)",
     )
     p.add_argument("--launch", default=None, help="Optional launch coordinate 'lat,lon'")
     p.add_argument("--land", default=None, help="Optional land coordinate 'lat,lon'")
-    p.add_argument("--land-at-launch", action="store_true", help="Land at --launch coordinate")
-    p.add_argument("--conn", default="udpin:127.0.0.1:14552", help="MAVLink connection string")
+    p.add_argument(
+        "--land-at-launch", action="store_true", help="Land at --launch coordinate"
+    )
+    p.add_argument("--conn", default="udpin:127.0.0.1:14552", help="MAVLink connection")
     p.add_argument("--baud", type=int, default=115200, help="Serial baudrate if not UDP")
-    p.add_argument("--delay", type=int, default=10, help="Countdown seconds before launch (default 10)")
-    p.add_argument("--accept-radius", type=float, default=2.5, help="Waypoint acceptance radius in m")
-    p.add_argument("--dwell", type=float, default=0.5, help="Pause at sweep corners in s")
-    p.add_argument("--vision-port", type=int, default=14560, help="pi_scout_runner UDP control port")
-    p.add_argument("--min-sats", type=int, default=8, help="Min GPS satellites for prearm")
-    p.add_argument("--max-hdop", type=float, default=2.0, help="Max GPS HDOP for prearm")
-    p.add_argument("--max-wp-dist", type=float, default=2000.0, help="Max waypoint distance in m")
-    p.add_argument("--max-alt", type=float, default=120.0, help="Max allowed altitude in m")
-    p.add_argument("--dry-run", action="store_true", help="Plan coverage grid and check links without flying")
+    p.add_argument(
+        "--delay",
+        type=int,
+        default=10,
+        help="Countdown seconds before launch (default 10)",
+    )
+    p.add_argument(
+        "--vision-port", type=int, default=14560, help="pi_scout_runner UDP port"
+    )
+    p.add_argument("--min-sats", type=int, default=8, help="Min GPS satellites")
+    p.add_argument("--max-hdop", type=float, default=2.0, help="Max GPS HDOP")
+    p.add_argument(
+        "--max-wp-dist", type=float, default=2000.0, help="Max waypoint distance in m"
+    )
+    p.add_argument("--max-alt", type=float, default=120.0, help="Max allowed alt in m")
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Verify waypoints and MAVLink/vision links without arming",
+    )
     return p.parse_args()
 
 

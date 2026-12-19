@@ -61,6 +61,10 @@ class Telemetry:
     lat: float = 0.0
     lon: float = 0.0
     rel_alt: float = 0.0
+    vx_ms: float = 0.0
+    vy_ms: float = 0.0
+    groundspeed_ms: float = 0.0
+    hdg_deg: Optional[float] = None
     armed: bool = False
     mode: str = ""
     fix_type: int = 0
@@ -221,7 +225,8 @@ class MavClient:
         """Request GPS, global position, battery, and servo output streams."""
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GPS_RAW_INT, 2.0)
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GPS2_RAW, 2.0)
-        self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_INT, 5.0)
+        self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_INT, 10.0)
+        self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_VFR_HUD, 5.0)
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_SYS_STATUS, 2.0)
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, 5.0)
         with self._mav_lock:
@@ -368,6 +373,23 @@ class MavClient:
                             self.tlm.lat = msg.lat / 1e7
                             self.tlm.lon = msg.lon / 1e7
                             self.tlm.rel_alt = msg.relative_alt / 1000.0
+                            self.tlm.vx_ms = msg.vx / 100.0
+                            self.tlm.vy_ms = msg.vy / 100.0
+                            self.tlm.groundspeed_ms = math.hypot(
+                                self.tlm.vx_ms, self.tlm.vy_ms
+                            )
+                            hdg = getattr(msg, "hdg", 65535)
+                            if 0 <= hdg < 36000:
+                                self.tlm.hdg_deg = hdg / 100.0
+                        elif t == "VFR_HUD":
+                            if not self.tlm.global_pos_seen:
+                                self.tlm.groundspeed_ms = float(
+                                    getattr(msg, "groundspeed", self.tlm.groundspeed_ms)
+                                )
+                            if self.tlm.hdg_deg is None:
+                                h = getattr(msg, "heading", -1)
+                                if 0 <= h < 360:
+                                    self.tlm.hdg_deg = float(h)
                         elif t in ("GPS_RAW_INT", "GPS2_RAW"):
                             if t == "GPS_RAW_INT":
                                 self._gps1_seen = True
@@ -481,6 +503,36 @@ class MavClient:
                 int(lon * 1e7),
                 alt_m,
                 0, 0, 0, 0, 0, 0, 0, 0,
+            )
+
+    def goto_with_yaw(self, lat: float, lon: float, alt_m: float, yaw_deg: float) -> None:
+        """Stream one GUIDED position+yaw target (0=North, 90=East clockwise)."""
+        yaw_rad = math.radians(yaw_deg % 360.0)
+        with self._mav_lock:
+            self.master.mav.set_position_target_global_int_send(
+                0,
+                self._target_sys,
+                self._target_comp,
+                mavutil.mavlink.MAV_FRAME_GLOBAL_RELATIVE_ALT_INT,
+                0b0000100111111000,
+                int(lat * 1e7),
+                int(lon * 1e7),
+                alt_m,
+                0, 0, 0, 0, 0, 0, yaw_rad, 0,
+            )
+
+    def set_speed(self, speed_mps: float) -> None:
+        """Set target groundspeed (m/s) via MAV_CMD_DO_CHANGE_SPEED."""
+        with self._mav_lock:
+            self.master.mav.command_long_send(
+                self._target_sys,
+                self._target_comp,
+                mavutil.mavlink.MAV_CMD_DO_CHANGE_SPEED,
+                0,
+                1,  # 1 = groundspeed
+                float(speed_mps),
+                -1,  # throttle unchanged
+                0, 0, 0, 0,
             )
 
     def set_servo(
