@@ -4,7 +4,7 @@
 Connects to a single Ground ESP32 (DroneBridge point-to-multipoint) COM port,
 forwards raw MAVLink to Mission Planner over UDP, and routes TUNNEL commands,
 logs, KMLs, survivor coordinates, and target lists by MAVLink System ID:
-  - Scout Drone      (default SysID 1): pi_scout_runner.py + scout_sweep.py
+  - Scout Drone      (default SysID 1): pi_scout_pixhawk_direct.py (or pi_scout_runner.py) + scout_sweep.py
   - Payload Drone 1  (default SysID 2): pi_scout_runner.py + payload_delivery.py
   - Payload Drone 2  (default SysID 3): pi_scout_runner.py + payload_delivery.py
 
@@ -586,13 +586,18 @@ class SwarmLauncherApp:
         self._scanning_cams = False
 
         # Flags for Scout & Payload
-        self._scout_vision_flags: Dict[str, Any] = {
-            flag: val for flag, _k, en, val, _h in rc.SCOUT_FLAG_SPEC if en and val != ""
+        self._scout_vision_script: str = "pi_scout_pixhawk_direct.py"
+        self._scout_vision_flags_by_script: Dict[str, Dict[str, Any]] = {
+            "pi_scout_pixhawk_direct.py": {
+                flag: val for flag, _k, en, val, _h in rc.SCOUT_DIRECT_FLAG_SPEC if en and val != ""
+            },
+            "pi_scout_runner.py": {
+                flag: val for flag, _k, en, val, _h in rc.SCOUT_FLAG_SPEC if en and val != ""
+            },
         }
-        self._scout_vision_flags["--tilt"] = "-90.0"
-        self._scout_vision_flags["--hfov"] = "94.4"
-        self._scout_vision_flags["--center-circle-ratio"] = "0.6"
-        self._scout_vision_flags["--center-only"] = "1"
+        self._scout_vision_flags_by_script["pi_scout_runner.py"]["--tilt"] = "-90.0"
+        self._scout_vision_flags_by_script["pi_scout_runner.py"]["--hfov"] = "94.4"
+        self._scout_vision_flags_by_script["pi_scout_runner.py"]["--center-circle-ratio"] = "0.35"
 
         self._scout_sweep_flags: Dict[str, Any] = {
             flag: val for flag, _k, en, val, _h in rc.SCOUT_SWEEP_FLAG_SPEC if en and val != ""
@@ -603,7 +608,7 @@ class SwarmLauncherApp:
         }
         self._payload_vision_flags["--tilt"] = "-90.0"
         self._payload_vision_flags["--hfov"] = "94.4"
-        self._payload_vision_flags["--center-circle-ratio"] = "0.6"
+        self._payload_vision_flags["--center-circle-ratio"] = "0.35"
 
         self._payload_delivery_flags: Dict[str, Any] = {
             flag: val for flag, _k, en, val, _h in rc.PAYLOAD_DELIVERY_FLAG_SPEC if en and val != ""
@@ -756,7 +761,7 @@ class SwarmLauncherApp:
         cards.columnconfigure(1, weight=1)
 
         # Card 1: Scout Drone
-        sc_card = ttk.LabelFrame(cards, text="Sequence 1: Scout Drone (4-Point KML Region Sweep)")
+        sc_card = ttk.LabelFrame(cards, text="Sequence 1: Scout Drone (Coverage / Waypoint Sweep)")
         sc_card.grid(row=0, column=0, sticky="nsew", padx=(0, 5))
 
         sc_row1 = ttk.Frame(sc_card)
@@ -764,32 +769,57 @@ class SwarmLauncherApp:
         self.sc_vis_lbl = ttk.Label(sc_row1, text="Vision: --", font=("Segoe UI", 9, "bold"))
         self.sc_vis_lbl.pack(side="left")
         self.sc_mis_lbl = ttk.Label(sc_row1, text="Sweep: --", font=("Segoe UI", 9, "bold"))
-        self.sc_mis_lbl.pack(side="left", padx=(14, 0))
+        self.sc_mis_lbl.pack(side="left", padx=(10, 0))
         ttk.Button(sc_row1, text="Sweep Flags...", command=self._edit_scout_sweep_flags).pack(side="right")
         ttk.Button(sc_row1, text="Vision Flags...", command=self._edit_scout_vision_flags).pack(side="right", padx=(0, 4))
+        self.sc_vis_script_var = tk.StringVar(value=self._scout_vision_script)
+        sc_vis_cb = ttk.Combobox(
+            sc_row1,
+            textvariable=self.sc_vis_script_var,
+            values=list(rc.SCOUT_SCRIPTS),
+            width=25,
+            state="readonly",
+        )
+        sc_vis_cb.pack(side="right", padx=(0, 4))
+        sc_vis_cb.bind("<<ComboboxSelected>>", lambda _e: self._on_scout_vision_script_changed())
 
         sc_row2 = ttk.Frame(sc_card)
         sc_row2.pack(fill="x", padx=8, pady=2)
         ttk.Label(sc_row2, text="KML:").pack(side="left")
         self.sc_kml_var = tk.StringVar(value=str(self._scout_sweep_flags.get("--kml", "cricket_ground.kml")))
         self.sc_kml_var.trace_add("write", lambda *_: self._sync_quick_scout_flags())
-        ttk.Entry(sc_row2, textvariable=self.sc_kml_var, width=18).pack(side="left", padx=(3, 4))
+        ttk.Entry(sc_row2, textvariable=self.sc_kml_var, width=16).pack(side="left", padx=(3, 4))
         self.sc_upload_kml_btn = ttk.Button(sc_row2, text="Upload KML...", command=self._upload_scout_kml)
         self.sc_upload_kml_btn.pack(side="left", padx=(0, 6))
 
         ttk.Label(sc_row2, text="Alt:").pack(side="left")
-        self.sc_alt_var = tk.StringVar(value=str(self._scout_sweep_flags.get("--alt", "12.0")))
+        self.sc_alt_var = tk.StringVar(value=str(self._scout_sweep_flags.get("--alt", "20.0")))
         self.sc_alt_var.trace_add("write", lambda *_: self._sync_quick_scout_flags())
-        ttk.Entry(sc_row2, textvariable=self.sc_alt_var, width=5).pack(side="left", padx=(2, 6))
+        ttk.Entry(sc_row2, textvariable=self.sc_alt_var, width=4).pack(side="left", padx=(2, 5))
+
+        ttk.Label(sc_row2, text="Speed:").pack(side="left")
+        self.sc_speed_var = tk.StringVar(value=str(self._scout_sweep_flags.get("--speed", "")))
+        self.sc_speed_var.trace_add("write", lambda *_: self._sync_quick_scout_flags())
+        ttk.Entry(sc_row2, textvariable=self.sc_speed_var, width=4).pack(side="left", padx=(2, 5))
+
+        ttk.Label(sc_row2, text="Corner(s):").pack(side="left")
+        self.sc_corner_delay_var = tk.StringVar(value=str(self._scout_sweep_flags.get("--corner-delay", "")))
+        self.sc_corner_delay_var.trace_add("write", lambda *_: self._sync_quick_scout_flags())
+        ttk.Entry(sc_row2, textvariable=self.sc_corner_delay_var, width=4).pack(side="left", padx=(2, 5))
 
         ttk.Label(sc_row2, text="Delay:").pack(side="left")
         self.sc_delay_var = tk.StringVar(value=str(self._scout_sweep_flags.get("--delay", "10")))
         self.sc_delay_var.trace_add("write", lambda *_: self._sync_quick_scout_flags())
-        ttk.Entry(sc_row2, textvariable=self.sc_delay_var, width=4).pack(side="left", padx=(2, 6))
+        ttk.Entry(sc_row2, textvariable=self.sc_delay_var, width=3).pack(side="left", padx=(2, 5))
 
-        self.sc_dry_var = tk.BooleanVar(value=False)
+        self.sc_plan_grid_var = tk.BooleanVar(value=bool(self._scout_sweep_flags.get("--plan-grid", False)))
+        ttk.Checkbutton(sc_row2, text="Plan Grid", variable=self.sc_plan_grid_var, command=self._sync_quick_scout_flags).pack(side="left", padx=(0, 4))
+
+        self.sc_dry_var = tk.BooleanVar(value=bool(self._scout_sweep_flags.get("--dry-run", False)))
         ttk.Checkbutton(sc_row2, text="Dry Run", variable=self.sc_dry_var, command=self._sync_quick_scout_flags).pack(side="left")
 
+        self.sc_vis_preview_lbl = ttk.Label(sc_card, text="", font=("Consolas", 8), foreground="#555555", wraplength=600)
+        self.sc_vis_preview_lbl.pack(anchor="w", padx=8, pady=(0, 1))
         self.sc_preview_lbl = ttk.Label(sc_card, text="", font=("Consolas", 8), foreground="#555555", wraplength=600)
         self.sc_preview_lbl.pack(anchor="w", padx=8, pady=(0, 2))
 
@@ -1041,12 +1071,23 @@ class SwarmLauncherApp:
         ):
             btn.configure(state=state)
 
+    def _current_scout_vision_flags(self) -> Dict[str, Any]:
+        return self._scout_vision_flags_by_script.setdefault(self._scout_vision_script, {})
+
+    def _on_scout_vision_script_changed(self) -> None:
+        selected = self.sc_vis_script_var.get().strip()
+        if selected in rc.SCOUT_SCRIPTS:
+            self._scout_vision_script = selected
+        self._update_previews()
+
     def _sync_quick_scout_flags(self) -> None:
         if not hasattr(self, "sc_preview_lbl"):
             return
         for flag, var in (
             ("--kml", self.sc_kml_var),
             ("--alt", self.sc_alt_var),
+            ("--speed", self.sc_speed_var),
+            ("--corner-delay", self.sc_corner_delay_var),
             ("--delay", self.sc_delay_var),
         ):
             v = var.get().strip()
@@ -1054,6 +1095,11 @@ class SwarmLauncherApp:
                 self._scout_sweep_flags[flag] = v
             else:
                 self._scout_sweep_flags.pop(flag, None)
+        if self.sc_plan_grid_var.get():
+            self._scout_sweep_flags["--plan-grid"] = True
+            self._scout_sweep_flags.pop("--raw-waypoints", None)
+        else:
+            self._scout_sweep_flags.pop("--plan-grid", None)
         if self.sc_dry_var.get():
             self._scout_sweep_flags["--dry-run"] = True
         else:
@@ -1081,6 +1127,14 @@ class SwarmLauncherApp:
         self._update_previews()
 
     def _update_previews(self) -> None:
+        script = self._scout_vision_script
+        vis_spec = rc.get_scout_flag_spec(script)
+        try:
+            vis_args = rc.build_flag_args(vis_spec, self._current_scout_vision_flags())
+        except Exception as exc:
+            vis_args = [f"<invalid: {exc}>"]
+        self.sc_vis_preview_lbl.configure(text=f"Vision: {script} " + " ".join(vis_args))
+
         try:
             sc_args = rc.build_flag_args(rc.SCOUT_SWEEP_FLAG_SPEC, self._scout_sweep_flags)
         except Exception as exc:
@@ -1094,14 +1148,18 @@ class SwarmLauncherApp:
         self.pl_preview_lbl.configure(text="Delivery: payload_delivery.py " + " ".join(pl_args))
 
     def _edit_scout_vision_flags(self) -> None:
+        script = self._scout_vision_script
+        spec = rc.get_scout_flag_spec(script)
+
         def _apply(new_flags: Dict[str, Any]) -> None:
-            self._scout_vision_flags = new_flags
+            self._scout_vision_flags_by_script[script] = new_flags
+            self._update_previews()
 
         FlagEditorDialog(
             self.root,
-            "Scout Vision Flags (pi_scout_runner.py)",
-            rc.SCOUT_FLAG_SPEC,
-            self._scout_vision_flags,
+            f"Scout Vision Flags ({script})",
+            spec,
+            self._current_scout_vision_flags(),
             _apply,
         )
 
@@ -1110,7 +1168,10 @@ class SwarmLauncherApp:
             self._scout_sweep_flags = new_flags
             self.sc_kml_var.set(str(new_flags.get("--kml", "")))
             self.sc_alt_var.set(str(new_flags.get("--alt", "")))
+            self.sc_speed_var.set(str(new_flags.get("--speed", "")))
+            self.sc_corner_delay_var.set(str(new_flags.get("--corner-delay", "")))
             self.sc_delay_var.set(str(new_flags.get("--delay", "")))
+            self.sc_plan_grid_var.set(bool(new_flags.get("--plan-grid", False)))
             self.sc_dry_var.set(bool(new_flags.get("--dry-run", False)))
             self._update_previews()
 
@@ -1209,7 +1270,7 @@ class SwarmLauncherApp:
             return
         path = filedialog.askopenfilename(
             parent=self.root,
-            title="Select 4-Point Region KML to upload to Scout Pi",
+            title="Select Ordered Waypoint or Boundary KML to upload to Scout Pi",
             filetypes=[("KML files", "*.kml"), ("All files", "*.*")],
         )
         if not path:
@@ -1220,14 +1281,19 @@ class SwarmLauncherApp:
     def _start_scout_vision(self) -> None:
         if not self.bridge:
             return
+        script = self._scout_vision_script
+        spec = rc.get_scout_flag_spec(script)
+        flags = self._current_scout_vision_flags()
         try:
-            rc.build_flag_args(rc.SCOUT_FLAG_SPEC, self._scout_vision_flags)
+            rc.build_flag_args(spec, flags)
         except ValueError as exc:
             self._set_note(f"[Scout Vision] Invalid flag: {exc}")
             return
+        payload = dict(flags)
+        payload["script"] = script
         sysid = self._scout_sysid()
-        self._set_note(f"[Sys{sysid}] Starting Scout Vision...")
-        self.bridge.send_command(sysid, rc.CMD_START_SCOUT, args_dict=dict(self._scout_vision_flags))
+        self._set_note(f"[Sys{sysid}] Starting Scout Vision ({script})...")
+        self.bridge.send_command(sysid, rc.CMD_START_SCOUT, args_dict=payload)
 
     def _start_scout_sweep(self) -> None:
         if not self.bridge:

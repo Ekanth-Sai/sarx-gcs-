@@ -47,9 +47,41 @@ class TestSwarmComponents(unittest.TestCase):
 
         sc_args = rc.build_flag_args(
             rc.SCOUT_SWEEP_FLAG_SPEC,
-            {"--kml": "box.kml", "--alt": "14", "--delay": "5"},
+            {
+                "--kml": "box.kml",
+                "--alt": "20",
+                "--delay": "5",
+                "--speed": "4.0",
+                "--corner-delay": "2.5",
+                "--post-yaw-delay": "0.5",
+                "--plan-grid": True,
+                "--edge-margin": "1.0",
+            },
         )
-        self.assertEqual(sc_args, ["--kml", "box.kml", "--alt", "14.0", "--delay", "5"])
+        self.assertEqual(
+            sc_args,
+            [
+                "--kml", "box.kml",
+                "--alt", "20.0",
+                "--delay", "5",
+                "--speed", "4.0",
+                "--corner-delay", "2.5",
+                "--post-yaw-delay", "0.5",
+                "--plan-grid",
+                "--edge-margin", "1.0",
+            ],
+        )
+
+        self.assertIs(rc.get_scout_flag_spec("pi_scout_pixhawk_direct.py"), rc.SCOUT_DIRECT_FLAG_SPEC)
+        self.assertIs(rc.get_scout_flag_spec("pi_scout_runner.py"), rc.SCOUT_FLAG_SPEC)
+        direct_args = rc.build_flag_args(
+            rc.get_scout_flag_spec("pi_scout_pixhawk_direct.py"),
+            {"--model": "models/yolo26n_ncnn_model", "--fps": "6", "--dedup": "8.0", "--max-bank": "15.0"},
+        )
+        self.assertEqual(
+            direct_args,
+            ["--model", "models/yolo26n_ncnn_model", "--fps", "6.0", "--dedup", "8.0", "--max-bank", "15.0"],
+        )
 
         pl_args = rc.build_flag_args(
             rc.PAYLOAD_DELIVERY_FLAG_SPEC,

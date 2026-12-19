@@ -1020,17 +1020,29 @@ class PiCommandBridge:
         print(f"[bridge] Received {rc.CMD_NAMES.get(cmd_id, cmd_id)} (seq={seq}, flags={flags}, arg={arg!r})")
 
         if cmd_id == rc.CMD_START_SCOUT:
-            cmd = self._build_start_cmd(
-                cmd_id, flags, arg, self._scout_base, rc.SCOUT_FLAG_SPEC, self.scout.cmd
-            )
-            if flags & rc.FLAG_SCOUT_STANDBY and "--standby" not in cmd:
-                cmd.append("--standby")
-            with self._survivor_lock:
-                self._survivors_by_id.clear()
-                self._acked_survivors.clear()
-                self._last_survivor_tx.clear()
-            print(f"[bridge] Scout cmd: {' '.join(cmd)}")
-            ok, note = self.scout.start(cmd_override=cmd)
+            try:
+                cmd = self._build_start_cmd(
+                    cmd_id,
+                    flags,
+                    arg,
+                    self._scout_base,
+                    rc.SCOUT_FLAG_SPEC,
+                    self.scout.cmd,
+                    allowed_scripts=rc.SCOUT_SCRIPTS,
+                    script_dir=self.scout.cwd,
+                    spec_resolver=rc.get_scout_flag_spec,
+                )
+            except ValueError as exc:
+                ok, note = False, str(exc)
+            else:
+                if flags & rc.FLAG_SCOUT_STANDBY and "--standby" not in cmd:
+                    cmd.append("--standby")
+                with self._survivor_lock:
+                    self._survivors_by_id.clear()
+                    self._acked_survivors.clear()
+                    self._last_survivor_tx.clear()
+                print(f"[bridge] Scout cmd: {' '.join(cmd)}")
+                ok, note = self.scout.start(cmd_override=cmd)
         elif cmd_id == rc.CMD_STOP_SCOUT:
             ok, note = self.scout.stop_async(graceful_timeout=15.0)
         elif cmd_id == rc.CMD_START_MISSION:

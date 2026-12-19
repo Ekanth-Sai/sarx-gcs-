@@ -12,7 +12,7 @@ The mission is split into two distinct sequences coordinated through a **Point-t
    * Accepts either a pre-generated ordered waypoint `.kml` (exported beforehand by `pi_scripts/kml_coverage.py`) or an `N >= 3` point boundary `.kml` (convex or concave `<Polygon>` / `<Point>` pins, e.g. `pi_scripts/boundary_cricket_ground.kml` when `--plan-grid` is used or a `<Polygon>` is present).
    * `pi_scripts/kml_coverage.py` generates an edge-to-edge **lawnmower (boustrophedon) coverage path** across the entire enclosed region, splitting concave regions into connected sub-arms and exporting an inspectable ordered waypoint `.kml`.
    * `pi_scripts/scout_sweep.py` flies the sweep in `GUIDED` mode (at Pixhawk `WPNAV_SPEED` or optional `--speed`), executing an explicit **Reach → Settle → Corner Delay → Yaw in Place → Move Forward** state machine at turn waypoints without interrupting or diverting when people are spotted.
-   * Continuously runs the downward-facing (`-90°`) vision pipeline (`pi_scout_runner.py` for raycasting, or the newly created `geotag_vid_detection/pi_scout_pixhawk_direct.py` for direct Pixhawk GPS sampling at each person's closest-to-center frame), marks unique survivors, saves a local backup (`pi_scripts/scout_survivors.json`), and streams every confirmed survivor coordinate in real time back to the Ground Station with **zero-loss ACK + gap recovery**. *(Note: `pi_cmd_bridge.py` still launches `pi_scout_runner.py` by default until switched to `pi_scout_pixhawk_direct.py`.)*
+   * Continuously runs the downward-facing (`-90°`) vision pipeline (`pi_scout_pixhawk_direct.py` by default in `swarm_launcher.py` for direct Pixhawk GPS sampling at each person's closest-to-center frame, or `pi_scout_runner.py` for raycasting), marks unique survivors, saves a local backup (`pi_scripts/scout_survivors.json`), and streams every confirmed survivor coordinate in real time back to the Ground Station with **zero-loss ACK + gap recovery**.
    * Returns to the stored launch/takeoff coordinate (or `--land`) and lands automatically.
 
 2. **Sequence 2 — Payload Delivery Drone (`pi_scripts/payload_delivery.py` + `pi_scout_runner.py`):**
@@ -72,7 +72,7 @@ The mission is split into two distinct sequences coordinated through a **Point-t
   * `MSG_TARGETS_META` (`11`) & `MSG_TARGETS_CHUNK` (`12`) — zlib-compressed, CRC32-verified target list upload (`CMD_TARGETS_UPLOAD = 9`).
   * `CMD_SYNC_SURVIVORS` (`8`) — gap-recovery sync request (`since_id`).
 * **Extended status:** `make_status` / `parse_status` now include `survivor_count` (`sv`).
-* **New flag specs:** `SCOUT_SWEEP_FLAG_SPEC` and `PAYLOAD_DELIVERY_FLAG_SPEC`, registered in `MISSION_SCRIPTS` and `get_mission_flag_spec()`.
+* **New & updated flag specs:** `SCOUT_DIRECT_FLAG_SPEC` (`get_scout_flag_spec()`, `SCOUT_SCRIPTS`), updated `SCOUT_SWEEP_FLAG_SPEC` (covering `--speed`, `--corner-delay`, `--post-yaw-delay`, `--settle-speed`, `--settle-timeout`, `--yaw-tol`, `--yaw-timeout`, `--turn-angle-deg`, `--plan-grid`, `--raw-waypoints`, `--use-kml-alt`, `--edge-margin`), and `PAYLOAD_DELIVERY_FLAG_SPEC`, registered in `MISSION_SCRIPTS` and `get_mission_flag_spec()`.
 
 ### 2. `geotag_vid_detection/pi_scout_runner.py` (Modified)
 * Added `--center-circle-ratio` (default `0.35`) to draw a center target circle + crosshair on annotated video, and `--center-only` (default `False`) to optionally restrict survivor confirmation to the center circle.
@@ -99,13 +99,14 @@ The mission is split into two distinct sequences coordinated through a **Point-t
 * Added `--sysid` (`auto` by default): reads `HEARTBEAT` from the local Pixhawk (`comp=1`) to set `self.sysid` and filters incoming `TUNNEL` messages by `target_system`.
 * Added `TargetsReceiver` (reassembles `MSG_TARGETS_META` / `MSG_TARGETS_CHUNK` into `pi_scripts/staged_targets.json`).
 * Added `_survivor_relay_loop` and `_poll_local_survivors` for zero-loss `MSG_SURVIVOR` streaming and `CMD_SYNC_SURVIVORS` handling.
+* Added `CMD_START_SCOUT` script selection (`rc.SCOUT_SCRIPTS` + `rc.get_scout_flag_spec`) so `swarm_launcher.py` can launch either `pi_scout_pixhawk_direct.py` or `pi_scout_runner.py`.
 * Added `scout_sweep.py` and `payload_delivery.py` to `STALE_FLIGHT_SCRIPTS`.
 
 ### 7. `ground_station/swarm_launcher.py` (Created)
 * Dedicated multi-drone Ground Station GUI built on the `SerialMavlinkBridge` / `VideoCaptureWorker` patterns of `ground_launcher.py`:
   * Single COM port -> Mission Planner UDP splitter (`14550`, UDP or UDPCI) with per-SysID heartbeat/telemetry tracking (`Scout`, `Payload 1`, `Payload 2`).
   * **Detected Survivors Table** with real-time zero-loss updates, manual coordinate entry, CSV/JSON import/export, and assignment buttons (`Assign -> Payload 1/2`, `Assign All -> Active`).
-  * Sequence 1 (**Scout Drone**) and Sequence 2 (**Payload Delivery Drone**) control cards, Flag Editors, tabbed per-drone consoles, `STATUSTEXT` log, and 5.8 GHz FPV Live Video panel.
+  * Sequence 1 (**Scout Drone**) and Sequence 2 (**Payload Delivery Drone**) control cards, Scout Vision script selector (`pi_scout_pixhawk_direct.py` default / `pi_scout_runner.py`), quick sweep controls (`KML`, `Alt`, `Speed`, `Corner(s)`, `Delay`, `Plan Grid`, `Dry Run`), Flag Editors, tabbed per-drone consoles, `STATUSTEXT` log, and 5.8 GHz FPV Live Video panel.
 
 ### 8. `common/test_swarm_components.py` (Created)
 * Unit tests covering `MSG_SURVIVOR` double-precision packing & ACK, `MSG_STATUS` & flag specs, `TargetsReceiver` chunk reassembly, 4-point KML coverage generation, and head-centering velocity signs.
@@ -137,7 +138,7 @@ The mission is split into two distinct sequences coordinated through a **Point-t
 5. **Raycasting (`pi_scout_runner.py`) vs. Direct Live Pixhawk GPS (`pi_scout_pixhawk_direct.py`):**
    * `pi_scout_runner.py` uses `RayCastEngine.pixel_to_geotag()` to project pixel coordinates onto the ground plane.
    * For `-90°` nadir `20 m` sweeps where Sequence 2 (`payload_delivery.py`) handles final visual alignment, use the dedicated `geotag_vid_detection/pi_scout_pixhawk_direct.py` runner instead—it records the Pixhawk's live GPS at each track's closest-to-center frame with zero raycast math while preserving the `127.0.0.1:14560` UDP interface.
-   * Note that `pi_scripts/pi_cmd_bridge.py` has not yet been updated to select `pi_scout_pixhawk_direct.py` automatically and still launches `pi_scout_runner.py` by default.
+   * `pi_scripts/pi_cmd_bridge.py` accepts `"script"` on `CMD_START_SCOUT` via `rc.SCOUT_SCRIPTS` / `rc.get_scout_flag_spec()`, and `swarm_launcher.py` defaults Sequence 1 Vision to `pi_scout_pixhawk_direct.py` (while allowing switching back to `pi_scout_runner.py`).
 
 ---
 

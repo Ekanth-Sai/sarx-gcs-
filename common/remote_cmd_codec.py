@@ -343,6 +343,12 @@ def parse_targets_chunk(frame: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 # Unset / disabled / empty flags are omitted completely (never passed as 0).
 # ---------------------------------------------------------------------------
 
+SCOUT_SCRIPTS = (
+    "pi_scout_runner.py",
+    "pi_scout_pixhawk_direct.py",
+)
+DEFAULT_SCOUT_SCRIPT = "pi_scout_runner.py"
+
 SCOUT_FLAG_SPEC = [
     ("--model", "str", True, "models/yolo26n_ncnn_model", "YOLO model path"),
     ("--fps", "float", True, "6", "Target detection FPS"),
@@ -364,6 +370,32 @@ SCOUT_FLAG_SPEC = [
     ("--no-record", "bool", False, "1", "Disable video recording"),
     ("--center-circle-ratio", "float", False, "0.35", "Center circle radius ratio (0..1)"),
     ("--center-only", "bool", False, "1", "Only confirm survivors inside center circle"),
+]
+
+SCOUT_DIRECT_FLAG_SPEC = [
+    ("--model", "str", True, "models/yolo26n_ncnn_model", "YOLO model path"),
+    ("--fps", "float", True, "6", "Target detection FPS"),
+    ("--conf", "float", False, "0.25", "Confidence threshold"),
+    ("--imgsz", "int", False, "640", "Inference image size"),
+    ("--threads", "int", False, "4", "CPU threads"),
+    ("--alt", "float", False, "20.0", "Fallback altitude AGL (m)"),
+    ("--width", "int", False, "1280", "Camera capture width (px)"),
+    ("--height", "int", False, "720", "Camera capture height (px)"),
+    ("--dedup", "float", False, "8.0", "Survivor dedup radius (m, 20m default: 8.0)"),
+    ("--min-det", "int", False, "3", "Min tracked frames to confirm pass"),
+    ("--max-bank", "float", False, "15.0", "Max roll angle for valid tagging (deg)"),
+    ("--max-pitch", "float", False, "18.0", "Max pitch angle for valid tagging (deg)"),
+    ("--center-hysteresis", "float", False, "0.06", "Normalized dist rise to confirm local min"),
+    ("--recede-frames", "int", False, "2", "Consecutive receding frames after min"),
+    ("--exit-missed-frames", "int", False, "3", "Missed frames on exit to flush best tag"),
+    ("--dwell-confirm", "float", False, "2.5", "Hover/slow confirm timeout (s)"),
+    ("--center-circle-ratio", "float", False, "0.35", "Center reticle radius ratio (0..1)"),
+    ("--center-only", "bool", False, "1", "Only sample frames inside center circle"),
+    ("--source", "str", False, "0", "Camera source index or video path"),
+    ("--out-video", "str", False, "", "Output video filename"),
+    ("--standby", "bool", False, "1", "Start in standby (wait for mission)"),
+    ("--gui", "bool", False, "1", "Show live OpenCV window on Pi display/VTX"),
+    ("--no-record", "bool", False, "1", "Disable video recording"),
 ]
 
 MISSION_SCRIPTS = (
@@ -427,21 +459,32 @@ PERSON_SERVO_MISSION_FLAG_SPEC = [
 ]
 
 SCOUT_SWEEP_FLAG_SPEC = [
-    ("--kml", "str", True, "cricket_ground.kml", "4-point enclosed region KML file"),
+    ("--kml", "str", True, "cricket_ground.kml", "Ordered WP or boundary KML file"),
     ("--alt", "float", True, "20.0", "Survey altitude (m)"),
     ("--delay", "int", True, "10", "Countdown timer before launch (s)"),
-    ("--vision-port", "int", True, "14560", "pi_scout_runner UDP control port"),
-    ("--sweep-spacing", "float", True, "12.0", "Sweep line spacing (m, 0=auto from alt/FOV)"),
-    ("--hfov", "float", False, "94.4", "Camera HFOV (deg) for auto sweep spacing"),
-    ("--overlap", "float", False, "0.30", "Swath overlap fraction (0..0.7)"),
-    ("--sweep-angle", "str", False, "auto", "Sweep heading deg or 'auto'"),
-    ("--wp-spacing", "float", False, "0.0", "Intermediate WP spacing along legs (m, 0=corners only)"),
-    ("--dry-run", "bool", False, "1", "Dry-run: generate grid & check links only"),
+    ("--vision-port", "int", True, "14560", "Vision runner UDP control port"),
+    ("--speed", "float", False, "0.0", "Survey groundspeed (m/s, 0=WPNAV default)"),
+    ("--accept-radius", "float", False, "1.5", "Waypoint acceptance radius (m)"),
+    ("--corner-delay", "float", False, "2.5", "Hover delay at corner before yawing (s)"),
+    ("--post-yaw-delay", "float", False, "0.5", "Settle after yaw alignment (s)"),
+    ("--settle-speed", "float", False, "0.5", "Max groundspeed considered stopped (m/s)"),
+    ("--settle-timeout", "float", False, "4.0", "Max wait for deceleration at corner (s)"),
+    ("--yaw-tol", "float", False, "8.0", "Heading alignment tolerance (deg)"),
+    ("--yaw-timeout", "float", False, "8.0", "Max wait for yaw alignment (s)"),
+    ("--turn-angle-deg", "float", False, "15.0", "Min heading change treated as corner (deg)"),
+    ("--plan-grid", "bool", False, "1", "Generate lawnmower grid from boundary KML"),
+    ("--raw-waypoints", "bool", False, "1", "Force treating KML points as raw ordered WPs"),
+    ("--use-kml-alt", "bool", False, "1", "Honor positive KML waypoint altitudes"),
+    ("--sweep-spacing", "float", False, "0.0", "(Grid) Sweep line spacing (m, 0=auto from alt/FOV)"),
+    ("--hfov", "float", False, "94.4", "(Grid) Camera HFOV (deg) for auto sweep spacing"),
+    ("--overlap", "float", False, "0.30", "(Grid) Swath overlap fraction (0..0.75)"),
+    ("--sweep-angle", "str", False, "auto", "(Grid) Sweep heading deg or 'auto'"),
+    ("--wp-spacing", "float", False, "0.0", "(Grid) Intermediate WP spacing along legs (m)"),
+    ("--edge-margin", "float", False, "0.0", "(Grid) Inward edge margin (m)"),
+    ("--dry-run", "bool", False, "1", "Dry-run: verify waypoints & links only"),
     ("--launch", "str", False, "", "Optional launch coord 'lat,lon'"),
     ("--land", "str", False, "", "Optional land coord 'lat,lon'"),
     ("--land-at-launch", "bool", False, "1", "Land at --launch coord"),
-    ("--accept-radius", "float", False, "2.5", "Waypoint acceptance radius (m)"),
-    ("--dwell", "float", False, "0.5", "Brief pause at sweep corners (s)"),
     ("--min-sats", "int", False, "8", "Min GPS satellites for prearm"),
     ("--max-hdop", "float", False, "2.0", "Max GPS HDOP for prearm"),
     ("--max-wp-dist", "float", False, "2000.0", "Max waypoint distance (m)"),
@@ -481,6 +524,13 @@ PAYLOAD_DELIVERY_FLAG_SPEC = [
     ("--max-wp-dist", "float", False, "2000.0", "Max target distance (m)"),
     ("--max-alt", "float", False, "120.0", "Max allowed altitude (m)"),
 ]
+
+
+def get_scout_flag_spec(script_name: str) -> list:
+    """Return the CLI flag specification for the selected scout vision script."""
+    if script_name.strip() == "pi_scout_pixhawk_direct.py":
+        return SCOUT_DIRECT_FLAG_SPEC
+    return SCOUT_FLAG_SPEC
 
 
 def get_mission_flag_spec(script_name: str) -> list:
