@@ -1,0 +1,2014 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SARX Drone — Raspberry Pi Full Rebuild &amp; Setup Guide</title>
+  <style>
+    :root {
+      --bg: #0b1017;
+      --bg-elev: #111824;
+      --bg-card: #151e2c;
+      --bg-code: #0a0f16;
+      --border: #253247;
+      --border-strong: #344763;
+      --text: #e6edf7;
+      --text-muted: #93a4bc;
+      --text-dim: #6f819b;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.12);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.12);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.12);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.12);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.12);
+      --radius: 12px;
+      --radius-sm: 8px;
+      --mono: "JetBrains Mono", "Cascadia Code", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+    }
+
+    html[data-theme="light"] {
+      --bg: #f4f7fb;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-code: #0f172a;
+      --border: #dbe3ee;
+      --border-strong: #bfd0e6;
+      --text: #102033;
+      --text-muted: #4b5d76;
+      --text-dim: #6f819b;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.10);
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.10);
+      --amber: #b45309;
+      --amber-soft: rgba(217, 119, 6, 0.10);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.09);
+      --purple: #6d28d9;
+      --purple-soft: rgba(109, 40, 217, 0.09);
+      --shadow: 0 10px 28px rgba(15, 23, 42, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.62;
+      font-size: 15px;
+    }
+
+    a {
+      color: var(--accent);
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.87em;
+      background: var(--accent-soft);
+      color: var(--accent);
+      padding: 0.14em 0.42em;
+      border-radius: 5px;
+      word-break: break-word;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 290px minmax(0, 1fr);
+      min-height: 100vh;
+    }
+
+    /* Sidebar */
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+      background: var(--bg-elev);
+      border-right: 1px solid var(--border);
+      padding: 20px 16px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #0ea5e9, #22c55e);
+      display: grid;
+      place-items: center;
+      color: #fff;
+      font-weight: 800;
+      font-size: 16px;
+      flex-shrink: 0;
+    }
+    .brand h1 {
+      font-size: 15px;
+      margin: 0;
+      line-height: 1.25;
+      letter-spacing: -0.01em;
+    }
+    .brand span {
+      font-size: 12px;
+      color: var(--text-muted);
+      display: block;
+    }
+
+    .progress-box {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+    }
+    .progress-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+    .progress-bar {
+      height: 7px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--green));
+      transition: width 0.25s ease;
+    }
+
+    .nav-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .nav-list a {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 7px 10px;
+      border-radius: 7px;
+      color: var(--text-muted);
+      font-size: 13px;
+      font-weight: 500;
+      text-decoration: none;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-list a:hover {
+      background: var(--accent-soft);
+      color: var(--text);
+    }
+    .nav-list a.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .nav-num {
+      display: inline-grid;
+      place-items: center;
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-family: var(--mono);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      flex-shrink: 0;
+    }
+    .nav-list a.active .nav-num {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .sidebar-actions {
+      margin-top: auto;
+      display: flex;
+      gap: 8px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .btn {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-card);
+      color: var(--text);
+      padding: 7px 11px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s, transform 0.08s;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+    .btn:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+    .btn:active {
+      transform: translateY(1px);
+    }
+    .btn-sm {
+      padding: 4px 9px;
+      font-size: 11.5px;
+    }
+    .btn-accent {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #06131f;
+    }
+    .btn-accent:hover {
+      filter: brightness(1.08);
+      background: var(--accent);
+    }
+
+    /* Main Content */
+    .main {
+      padding: 34px clamp(20px, 4vw, 56px) 80px;
+      max-width: 1080px;
+      width: 100%;
+    }
+
+    .hero {
+      background: linear-gradient(135deg, rgba(14, 165, 233, 0.14), rgba(52, 211, 153, 0.08) 60%, rgba(167, 139, 250, 0.08));
+      border: 1px solid var(--border-strong);
+      border-radius: 16px;
+      padding: 28px 30px;
+      margin-bottom: 24px;
+      box-shadow: var(--shadow);
+    }
+    .hero-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      font-family: var(--mono);
+    }
+    .badge-blue { background: var(--accent-soft); color: var(--accent); border-color: rgba(56, 189, 248, 0.3); }
+    .badge-green { background: var(--green-soft); color: var(--green); border-color: rgba(52, 211, 153, 0.3); }
+    .badge-amber { background: var(--amber-soft); color: var(--amber); border-color: rgba(251, 191, 36, 0.3); }
+    .badge-red { background: var(--red-soft); color: var(--red); border-color: rgba(248, 113, 113, 0.3); }
+    .badge-purple { background: var(--purple-soft); color: var(--purple); border-color: rgba(167, 139, 250, 0.3); }
+
+    .hero h2 {
+      margin: 0 0 10px;
+      font-size: clamp(24px, 3vw, 31px);
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+    }
+    .hero p {
+      margin: 0;
+      color: var(--text-muted);
+      max-width: 72ch;
+    }
+
+    /* Configurator Panel */
+    .config-panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      margin-bottom: 28px;
+      box-shadow: var(--shadow);
+    }
+    .config-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .config-header h3 {
+      margin: 0;
+      font-size: 16px;
+    }
+    .config-header p {
+      margin: 3px 0 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+    .config-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px 14px;
+    }
+    .field label {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-muted);
+      margin-bottom: 4px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .field input,
+    .field select {
+      width: 100%;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elev);
+      color: var(--text);
+      outline: none;
+    }
+    .field input:focus,
+    .field select:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .checkbox-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .checkbox-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: var(--text);
+      cursor: pointer;
+    }
+    .checkbox-item input {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+
+    /* Sections */
+    section.step-section {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 26px;
+      margin-bottom: 22px;
+      scroll-margin-top: 20px;
+    }
+    .section-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 16px;
+    }
+    .section-title-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .step-pill {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--accent-soft);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: var(--accent);
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 14px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .section-head h3 {
+      margin: 0;
+      font-size: 19px;
+      letter-spacing: -0.015em;
+    }
+    .section-sub {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .done-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 11px;
+      cursor: pointer;
+      user-select: none;
+      flex-shrink: 0;
+      transition: all 0.15s;
+    }
+    .done-toggle input {
+      accent-color: var(--green);
+      cursor: pointer;
+    }
+    .done-toggle.checked {
+      color: var(--green);
+      border-color: rgba(52, 211, 153, 0.45);
+      background: var(--green-soft);
+    }
+
+    section.step-section.completed {
+      border-color: rgba(52, 211, 153, 0.4);
+    }
+
+    h4 {
+      margin: 20px 0 8px;
+      font-size: 14.5px;
+      color: var(--text);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    p {
+      margin: 0 0 12px;
+    }
+    ul, ol {
+      margin: 0 0 14px;
+      padding-left: 22px;
+    }
+    li {
+      margin-bottom: 6px;
+    }
+
+    /* Code blocks */
+    .code-wrap {
+      position: relative;
+      margin: 10px 0 16px;
+      border-radius: var(--radius-sm);
+      border: 1px solid #26344a;
+      background: var(--bg-code);
+      overflow: hidden;
+    }
+    .code-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 12px;
+      background: #101826;
+      border-bottom: 1px solid #223045;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: #8fa5c4;
+    }
+    .copy-btn {
+      font-family: var(--sans);
+      font-size: 11px;
+      font-weight: 600;
+      color: #cfe0f5;
+      background: #1c293d;
+      border: 1px solid #2e415e;
+      border-radius: 5px;
+      padding: 3px 9px;
+      cursor: pointer;
+      transition: background 0.15s, color 0.15s;
+    }
+    .copy-btn:hover {
+      background: #283b56;
+    }
+    .copy-btn.copied {
+      background: #065f46;
+      border-color: #10b981;
+      color: #d1fae5;
+    }
+    pre {
+      margin: 0;
+      padding: 13px 15px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12.6px;
+      line-height: 1.55;
+      color: #e2ecf8;
+      tab-size: 2;
+    }
+    pre code {
+      background: transparent;
+      color: inherit;
+      padding: 0;
+      font-size: inherit;
+    }
+
+    /* Callouts */
+    .callout {
+      border-radius: var(--radius-sm);
+      padding: 12px 15px;
+      margin: 14px 0;
+      border: 1px solid;
+      font-size: 13.5px;
+    }
+    .callout strong {
+      display: block;
+      margin-bottom: 3px;
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .callout-info { background: var(--accent-soft); border-color: rgba(56, 189, 248, 0.35); }
+    .callout-info strong { color: var(--accent); }
+    .callout-warn { background: var(--amber-soft); border-color: rgba(251, 191, 36, 0.4); }
+    .callout-warn strong { color: var(--amber); }
+    .callout-danger { background: var(--red-soft); border-color: rgba(248, 113, 113, 0.4); }
+    .callout-danger strong { color: var(--red); }
+    .callout-ok { background: var(--green-soft); border-color: rgba(52, 211, 153, 0.4); }
+    .callout-ok strong { color: var(--green); }
+
+    /* Tables */
+    .table-wrap {
+      overflow-x: auto;
+      margin: 12px 0 16px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th, td {
+      padding: 9px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--bg-elev);
+      color: var(--text-muted);
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      font-weight: 700;
+    }
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    /* Tabs */
+    .tabs {
+      display: flex;
+      gap: 6px;
+      border-bottom: 1px solid var(--border);
+      margin: 14px 0 10px;
+      flex-wrap: wrap;
+    }
+    .tab-btn {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 7px 13px;
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      margin-bottom: -1px;
+    }
+    .tab-btn:hover { color: var(--text); }
+    .tab-btn.active {
+      color: var(--accent);
+      border-bottom-color: var(--accent);
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Architecture SVG */
+    .diagram-box {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 16px;
+      margin: 14px 0 16px;
+      overflow-x: auto;
+    }
+    .diagram-box svg {
+      width: 100%;
+      min-width: 720px;
+      height: auto;
+      display: block;
+    }
+
+    /* Search */
+    .search-input {
+      width: 100%;
+      padding: 8px 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--bg-elev);
+      color: var(--text);
+      font-size: 13px;
+      margin-bottom: 10px;
+    }
+
+    /* Collapsible troubleshooting */
+    details {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      margin-bottom: 10px;
+      padding: 10px 14px;
+    }
+    details[open] {
+      border-color: var(--border-strong);
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 13.5px;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    summary::-webkit-details-marker { display: none; }
+    summary::after {
+      content: "+";
+      font-family: var(--mono);
+      color: var(--accent);
+      font-size: 16px;
+      font-weight: 700;
+    }
+    details[open] summary::after {
+      content: "−";
+    }
+    details .details-body {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+      font-size: 13.5px;
+      color: var(--text-muted);
+    }
+
+    /* Port chips */
+    .port-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 10px;
+      margin: 12px 0 16px;
+    }
+    .port-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 11px 13px;
+    }
+    .port-num {
+      font-family: var(--mono);
+      font-weight: 700;
+      font-size: 15px;
+      color: var(--accent);
+    }
+    .port-role {
+      font-weight: 600;
+      font-size: 13px;
+      margin-top: 2px;
+    }
+    .port-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 3px;
+    }
+
+    footer {
+      text-align: center;
+      color: var(--text-dim);
+      font-size: 12px;
+      margin-top: 28px;
+    }
+
+    @media (max-width: 920px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+      .sidebar {
+        position: static;
+        height: auto;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+      }
+    }
+
+    @media print {
+      .sidebar, .copy-btn, .config-panel .btn { display: none !important; }
+      .layout { display: block; }
+      body { background: #fff; color: #000; }
+      section.step-section, .config-panel, .hero { break-inside: avoid; box-shadow: none; border-color: #ccc; }
+      pre { white-space: pre-wrap; word-break: break-word; }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <!-- Sticky Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-icon">SX</div>
+        <div>
+          <h1>SARX Drone Pi Setup</h1>
+          <span>SD Card Rebuild Guide</span>
+        </div>
+      </div>
+
+      <div class="progress-box">
+        <div class="progress-head">
+          <span>Rebuild Progress</span>
+          <span id="progress-label">0 / 10</span>
+        </div>
+        <div class="progress-bar">
+          <div class="progress-fill" id="progress-fill"></div>
+        </div>
+      </div>
+
+      <ul class="nav-list" id="toc">
+        <li><a href="#overview"><span class="nav-num">0</span>Architecture &amp; Ports</a></li>
+        <li><a href="#step-1"><span class="nav-num">1</span>Flash OS &amp; Base Config</a></li>
+        <li><a href="#step-2"><span class="nav-num">2</span>System Packages</a></li>
+        <li><a href="#step-3"><span class="nav-num">3</span>Clone Repo &amp; Models</a></li>
+        <li><a href="#step-4"><span class="nav-num">4</span>Python .venv &amp; Deps</a></li>
+        <li><a href="#step-5"><span class="nav-num">5</span>CSI Camera &amp; YAML</a></li>
+        <li><a href="#step-6"><span class="nav-num">6</span>mavlink-router Setup</a></li>
+        <li><a href="#step-7"><span class="nav-num">7</span>pi-cmd-bridge Service</a></li>
+        <li><a href="#step-8"><span class="nav-num">8</span>Pixhawk Parameters</a></li>
+        <li><a href="#step-9"><span class="nav-num">9</span>Verification Tests</a></li>
+        <li><a href="#step-10"><span class="nav-num">10</span>Gotchas &amp; Fixes</a></li>
+        <li><a href="#reference"><span class="nav-num">R</span>File &amp; Ops Reference</a></li>
+      </ul>
+
+      <div class="sidebar-actions">
+        <button class="btn" id="theme-toggle" style="flex:1">Light Mode</button>
+        <button class="btn" id="reset-progress" title="Uncheck all completed steps">Reset</button>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main">
+      <div class="hero">
+        <div class="hero-badges">
+          <span class="badge badge-blue">Raspberry Pi 4 / Pi 5</span>
+          <span class="badge badge-green">Raspberry Pi OS 64-bit Bookworm</span>
+          <span class="badge badge-purple">Cube Orange+ / Pixhawk</span>
+          <span class="badge badge-amber">DroneBridge ESP32 (ESP-NOW)</span>
+        </div>
+        <h2>Complete Raspberry Pi Rebuild &amp; Service Setup Guide</h2>
+        <p>
+          Everything needed to take a freshly flashed microSD card to a flight-ready <strong>SARX RescueSwarm</strong> companion computer — audited directly against the repository's actual scripts, systemd units, camera backends, and MAVLink routing ports.
+        </p>
+      </div>
+
+      <!-- Interactive Config Customizer -->
+      <div class="config-panel">
+        <div class="config-header">
+          <div>
+            <h3>Interactive Command Customizer</h3>
+            <p>Change your Pi username, repo path, Pixhawk device, or drone role below — every command and service file on this page updates automatically.</p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button class="btn btn-sm" id="preset-sgc">Preset: sarx / Desktop/sgc</button>
+            <button class="btn btn-sm" id="preset-pi">Preset: pi / sarx-drone</button>
+          </div>
+        </div>
+        <div class="config-grid">
+          <div class="field">
+            <label for="cfg-user">Pi Username</label>
+            <input id="cfg-user" type="text" value="sarx" />
+          </div>
+          <div class="field">
+            <label for="cfg-repo">Repo Path on Pi</label>
+            <input id="cfg-repo" type="text" value="/home/sarx/Desktop/sgc" />
+          </div>
+          <div class="field">
+            <label for="cfg-fc-dev">Pixhawk Device</label>
+            <input id="cfg-fc-dev" type="text" value="/dev/serial/by-id/usb-ArduPilot_CubeOrangePlus_XXXXXXXXXXXX-if00" />
+          </div>
+          <div class="field">
+            <label for="cfg-fc-baud">Pixhawk Baud</label>
+            <select id="cfg-fc-baud">
+              <option value="921600" selected>921600 (USB / fast UART)</option>
+              <option value="115200">115200 (standard UART/USB)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cfg-sysid">Bridge --sysid</label>
+            <select id="cfg-sysid">
+              <option value="auto" selected>auto (detect from Pixhawk)</option>
+              <option value="1">1 (Scout Drone)</option>
+              <option value="2">2 (Payload Delivery 1)</option>
+              <option value="3">3 (Payload Delivery 2)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cfg-esp-dev">Air ESP32 UART (if wired to Pi)</label>
+            <input id="cfg-esp-dev" type="text" value="/dev/ttyAMA0" />
+          </div>
+        </div>
+        <div class="checkbox-row">
+          <label class="checkbox-item">
+            <input type="checkbox" id="cfg-tmux" />
+            <span>Enable <code>--tmux</code> sessions in <code>pi-cmd-bridge.service</code> (<code>video</code> &amp; <code>flight</code>)</span>
+          </label>
+          <label class="checkbox-item">
+            <input type="checkbox" id="cfg-esp-on-pi" />
+            <span>Include <code>[UartEndpoint air_esp32]</code> in <code>mavlink-router/main.conf</code> (enable only if ESP32 is wired to Pi GPIO instead of Pixhawk TELEM)</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- SECTION 0: ARCHITECTURE -->
+      <section class="step-section" id="overview" data-step="0">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">0</div>
+            <div>
+              <h3>System Architecture &amp; Port Map</h3>
+              <div class="section-sub">How Mission Planner, Ground Launcher, ESP32, Pixhawk, mavlink-router, Vision, and Flight scripts connect</div>
+            </div>
+          </div>
+        </div>
+
+        <p>
+          In the current <strong>Swarm Delivery</strong> and <strong>Remote Launcher</strong> architecture, your Windows laptop runs <code>ground_station/swarm_launcher.py</code> (multi-drone) or <code>ground_station/ground_launcher.py</code> (single-drone), which owns the Ground ESP32 <code>COM</code> port once and bridges raw MAVLink to Mission Planner over UDP <code>14550</code>. On each Raspberry Pi, <strong>two systemd services</strong> are all you need:
+        </p>
+        <ol>
+          <li><code>mavlink-router.service</code> — splits the Pixhawk USB/UART link to local UDP endpoints <code>14551</code>, <code>14552</code>, and <code>14553</code>.</li>
+          <li><code>pi-cmd-bridge.service</code> — listens on <code>14553</code> as MAVLink component <code>192</code>, receives <code>TUNNEL</code> commands (<code>payload_type = 0x5243</code>), spawns/stops vision and flight scripts, relays live logs, uploads KML/targets, and streams confirmed survivors with zero-loss ACK + gap recovery.</li>
+        </ol>
+
+        <div class="diagram-box">
+          <svg viewBox="0 0 880 260" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="SARX System Topology">
+            <defs>
+              <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8" />
+              </marker>
+              <marker id="arrG" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399" />
+              </marker>
+            </defs>
+
+            <!-- Ground Station box -->
+            <rect x="12" y="18" width="185" height="62" rx="10" fill="#152236" stroke="#38bdf8" stroke-width="1.5"/>
+            <text x="104" y="45" text-anchor="middle" fill="#e6edf7" font-size="13" font-weight="700" font-family="sans-serif">Mission Planner</text>
+            <text x="104" y="64" text-anchor="middle" fill="#93a4bc" font-size="11" font-family="monospace">UDP 127.0.0.1:14550</text>
+
+            <rect x="12" y="114" width="185" height="72" rx="10" fill="#152236" stroke="#38bdf8" stroke-width="1.5"/>
+            <text x="104" y="142" text-anchor="middle" fill="#e6edf7" font-size="13" font-weight="700" font-family="sans-serif">swarm_launcher.py</text>
+            <text x="104" y="160" text-anchor="middle" fill="#93a4bc" font-size="10.5" font-family="monospace">or ground_launcher.py</text>
+            <text x="104" y="176" text-anchor="middle" fill="#38bdf8" font-size="10.5" font-family="monospace">COMx @ 115200</text>
+
+            <line x1="104" y1="82" x2="104" y2="112" stroke="#38bdf8" stroke-width="1.8" marker-start="url(#arr)" marker-end="url(#arr)"/>
+
+            <!-- ESP32 Link -->
+            <rect x="235" y="118" width="128" height="64" rx="10" fill="#1d2236" stroke="#a78bfa" stroke-width="1.5"/>
+            <text x="299" y="145" text-anchor="middle" fill="#e6edf7" font-size="12" font-weight="700" font-family="sans-serif">DroneBridge ESP32</text>
+            <text x="299" y="163" text-anchor="middle" fill="#a78bfa" font-size="10.5" font-family="monospace">Ground &lt;=&gt; Air</text>
+            <text x="299" y="176" text-anchor="middle" fill="#93a4bc" font-size="9.5" font-family="monospace">ESP-NOW Multipoint</text>
+            <line x1="199" y1="150" x2="233" y2="150" stroke="#38bdf8" stroke-width="1.8" marker-start="url(#arr)" marker-end="url(#arr)"/>
+
+            <!-- Pixhawk -->
+            <rect x="398" y="114" width="125" height="72" rx="10" fill="#1f2419" stroke="#fbbf24" stroke-width="1.5"/>
+            <text x="460" y="142" text-anchor="middle" fill="#e6edf7" font-size="13" font-weight="700" font-family="sans-serif">Cube Orange+</text>
+            <text x="460" y="159" text-anchor="middle" fill="#fbbf24" font-size="10.5" font-family="monospace">SysID 1 / 2 / 3</text>
+            <text x="460" y="175" text-anchor="middle" fill="#93a4bc" font-size="9.5" font-family="monospace">TELEM1/2 &lt;- ESP32</text>
+            <line x1="365" y1="150" x2="396" y2="150" stroke="#38bdf8" stroke-width="1.8" marker-start="url(#arr)" marker-end="url(#arr)"/>
+
+            <!-- Pi container -->
+            <rect x="556" y="10" width="312" height="240" rx="12" fill="rgba(52,211,153,0.06)" stroke="#34d399" stroke-dasharray="6 4" stroke-width="1.5"/>
+            <text x="572" y="30" fill="#34d399" font-size="11.5" font-weight="700" font-family="monospace">RASPBERRY PI (ONBOARD)</text>
+
+            <!-- mavlink-router -->
+            <rect x="572" y="112" width="112" height="76" rx="10" fill="#132622" stroke="#34d399" stroke-width="1.5"/>
+            <text x="628" y="140" text-anchor="middle" fill="#e6edf7" font-size="12" font-weight="700" font-family="sans-serif">mavlink-router</text>
+            <text x="628" y="157" text-anchor="middle" fill="#34d399" font-size="10" font-family="monospace">systemd service</text>
+            <text x="628" y="173" text-anchor="middle" fill="#93a4bc" font-size="9.5" font-family="monospace">USB 921600</text>
+            <line x1="525" y1="150" x2="570" y2="150" stroke="#34d399" stroke-width="1.8" marker-start="url(#arrG)" marker-end="url(#arrG)"/>
+
+            <!-- 3 Pi processes -->
+            <rect x="716" y="42" width="140" height="54" rx="8" fill="#152236" stroke="#38bdf8" stroke-width="1.3"/>
+            <text x="786" y="63" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700" font-family="sans-serif">Vision Runner</text>
+            <text x="786" y="78" text-anchor="middle" fill="#38bdf8" font-size="9.5" font-family="monospace">UDP :14551 (comp 193)</text>
+            <text x="786" y="90" text-anchor="middle" fill="#93a4bc" font-size="9" font-family="monospace">direct / runner / delivery</text>
+
+            <rect x="716" y="113" width="140" height="54" rx="8" fill="#152236" stroke="#38bdf8" stroke-width="1.3"/>
+            <text x="786" y="134" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700" font-family="sans-serif">Mission / Flight</text>
+            <text x="786" y="149" text-anchor="middle" fill="#38bdf8" font-size="9.5" font-family="monospace">UDP :14552 (comp 191)</text>
+            <text x="786" y="161" text-anchor="middle" fill="#93a4bc" font-size="9" font-family="monospace">sweep / delivery / saketh</text>
+
+            <rect x="716" y="184" width="140" height="54" rx="8" fill="#132622" stroke="#34d399" stroke-width="1.5"/>
+            <text x="786" y="205" text-anchor="middle" fill="#e6edf7" font-size="11" font-weight="700" font-family="sans-serif">pi_cmd_bridge.py</text>
+            <text x="786" y="220" text-anchor="middle" fill="#34d399" font-size="9.5" font-family="monospace">UDP :14553 (comp 192)</text>
+            <text x="786" y="232" text-anchor="middle" fill="#93a4bc" font-size="9" font-family="monospace">systemd service</text>
+
+            <!-- Links from mavlink-router -->
+            <path d="M 686 130 L 714 69" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrG)"/>
+            <line x1="686" y1="145" x2="714" y2="140" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrG)"/>
+            <path d="M 686 168 L 714 211" fill="none" stroke="#34d399" stroke-width="1.5" marker-end="url(#arrG)"/>
+
+            <!-- Local UDP 14560 control link -->
+            <path d="M 856 69 Q 868 140 856 211" fill="none" stroke="#fbbf24" stroke-width="1.3" stroke-dasharray="4 3"/>
+            <line x1="856" y1="140" x2="862" y2="140" stroke="#fbbf24" stroke-width="1.3"/>
+            <text x="786" y="108" text-anchor="middle" fill="#fbbf24" font-size="8.8" font-family="monospace">local UDP :14560 (start/stop/bboxes/survivors)</text>
+          </svg>
+        </div>
+
+        <div class="port-grid">
+          <div class="port-card">
+            <div class="port-num">UDP :14551</div>
+            <div class="port-role">Scout Vision (comp 193)</div>
+            <div class="port-desc">Used by <code>pi_scout_pixhawk_direct.py</code> and <code>pi_scout_runner.py</code>. <code>pi_delivery_vision.py</code> needs no MAVLink port.</div>
+          </div>
+          <div class="port-card">
+            <div class="port-num">UDP :14552</div>
+            <div class="port-role">Flight / Mission (comp 191)</div>
+            <div class="port-desc">Used by <code>scout_sweep.py</code>, <code>payload_delivery.py</code>, and legacy <code>saketh*.py</code> scripts.</div>
+          </div>
+          <div class="port-card">
+            <div class="port-num">UDP :14553</div>
+            <div class="port-role">Remote Bridge (comp 192)</div>
+            <div class="port-desc">Used by <code>pi_cmd_bridge.py</code> daemon to receive Ground Station <code>TUNNEL</code> commands &amp; send heartbeats/logs/survivors.</div>
+          </div>
+          <div class="port-card">
+            <div class="port-num">UDP :14560</div>
+            <div class="port-role">Local Vision Control IPC</div>
+            <div class="port-desc">JSON API (<code>start</code> / <code>stop</code> / <code>status</code>) linking vision runners to flight scripts &amp; <code>pi_cmd_bridge.py</code>.</div>
+          </div>
+        </div>
+
+        <div class="callout callout-danger">
+          <strong>Only enable active services — do not mix legacy services</strong>
+          The repository still contains two older systemd unit templates that <strong>conflict</strong> with <code>pi-cmd-bridge.service</code>:
+          <code>geotag_vid_detection/nidar_scout.service</code> (grabs camera + port <code>14551</code>) and <code>pi_scripts/config/autonomy.service</code> (grabs port <code>14552</code>). Leave both <strong>disabled</strong> on the new Pi.
+        </div>
+      </section>
+
+      <!-- STEP 1 -->
+      <section class="step-section" id="step-1" data-step="1">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">1</div>
+            <div>
+              <h3>Flash Raspberry Pi OS &amp; Base Configuration</h3>
+              <div class="section-sub">Use Raspberry Pi Imager and prepare serial, SSH, and user groups</div>
+            </div>
+          </div>
+          <label class="done-toggle"><input type="checkbox" data-check="step-1" /> Done</label>
+        </div>
+
+        <p>Use a quality high-endurance microSD card (A2 / High Endurance, 32 GB+ recommended — drone power cuts are the #1 cause of SD corruption).</p>
+        <ol>
+          <li>In <strong>Raspberry Pi Imager</strong>, select:
+            <ul>
+              <li><strong>Device:</strong> Raspberry Pi 5 (or Raspberry Pi 4)</li>
+              <li><strong>OS:</strong> <em>Raspberry Pi OS (64-bit)</em> — <strong>Bookworm</strong> (standard Desktop if you plan to use <code>--gui</code>/VTX preview, or Lite if strictly headless)</li>
+            </ul>
+          </li>
+          <li>Click <strong>Edit Settings</strong> before writing:
+            <ul>
+              <li>Set <strong>Username</strong> to <code data-bind="user">sarx</code> and set a strong password.</li>
+              <li>Set <strong>Hostname</strong> (e.g., <code>sarx-scout</code>, <code>sarx-payload1</code>, <code>sarx-payload2</code>).</li>
+              <li>Configure your hotspot/lab <strong>Wi-Fi</strong> and country code.</li>
+              <li>Enable <strong>SSH</strong> (password or key auth).</li>
+            </ul>
+          </li>
+          <li>Flash, insert into the Pi, boot, and SSH in from your laptop:</li>
+        </ol>
+
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — first boot update &amp; user groups</span><button class="copy-btn">Copy</button></div>
+          <pre><code>sudo apt update && sudo apt full-upgrade -y
+sudo usermod -aG dialout,video,gpio $USER
+
+# Disable Linux serial login console and enable hardware UART
+# (required if you ever wire Pixhawk TELEM2 or Air ESP32 to Pi GPIO pins)
+sudo raspi-config nonint do_serial_hw 0
+sudo raspi-config nonint do_serial_cons 1</code></pre>
+        </div>
+
+        <div class="callout callout-info">
+          <strong>Pi 4 vs Pi 5 Note on <code>raspi-config</code> &amp; UART</strong>
+          On older Raspberry Pi OS Bullseye images, <code>sudo raspi-config nonint do_serial 2</code> was used (that's what <code>setup_pi.sh</code> runs). On Bookworm, the split flags <code>do_serial_hw 0</code> + <code>do_serial_cons 1</code> are safer — or configure it interactively via <code>sudo raspi-config</code> → <em>Interface Options</em> → <em>Serial Port</em> (Login shell: <strong>No</strong>, Hardware: <strong>Yes</strong>). Reboot after changing serial settings.
+        </div>
+
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — reboot to apply groups &amp; serial</span><button class="copy-btn">Copy</button></div>
+          <pre><code>sudo reboot</code></pre>
+        </div>
+      </section>
+
+      <!-- STEP 2 -->
+      <section class="step-section" id="step-2" data-step="2">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">2</div>
+            <div>
+              <h3>Install System Packages</h3>
+              <div class="section-sub">Camera (Picamera2 / rpicam-apps), OpenCV runtime libs, tmux, git, and mavlink-router build tools</div>
+            </div>
+          </div>
+          <label class="done-toggle"><input type="checkbox" data-check="step-2" /> Done</label>
+        </div>
+
+        <p>Install all system packages in one command. Including <code>meson</code>, <code>ninja-build</code>, and <code>libsystemd-dev</code> prepares you to compile <code>mavlink-router</code> in Step 6.</p>
+
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — core OS, Python, camera &amp; tmux</span><button class="copy-btn">Copy</button></div>
+          <pre><code>sudo apt install -y \
+  git curl tmux \
+  python3-pip python3-dev python3-venv \
+  libgl1 libglib2.0-0 libopenblas-dev \
+  python3-picamera2 rpicam-apps</code></pre>
+        </div>
+
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — mavlink-router build dependencies</span><button class="copy-btn">Copy</button></div>
+          <pre><code>sudo apt install -y \
+  gcc g++ build-essential \
+  meson ninja-build pkg-config \
+  python3-future python3-lxml \
+  systemd libsystemd-dev</code></pre>
+        </div>
+
+        <div class="callout callout-info">
+          <strong>Why both <code>python3-picamera2</code> and <code>rpicam-apps</code>?</strong>
+          <code>geotag_vid_detection/src/camera/threaded_capture.py</code> tries <strong>Picamera2</strong> first for zero-lag IMX219 capture, and automatically falls back to <code>rpicam-vid --codec mjpeg</code> (stride-safe at <code>1280x720</code> and <code>1640x1232</code>) if Picamera2 fails. On older Bullseye OS where <code>rpicam-apps</code> is unavailable, install <code>libcamera-apps</code> instead.
+        </div>
+      </section>
+
+      <!-- STEP 3 -->
+      <section class="step-section" id="step-3" data-step="3">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">3</div>
+            <div>
+              <h3>Clone the Repository &amp; Verify Model Files</h3>
+              <div class="section-sub">Place the repo at the exact path expected by <code>pi-cmd-bridge.service</code></div>
+            </div>
+          </div>
+          <label class="done-toggle"><input type="checkbox" data-check="step-3" /> Done</label>
+        </div>
+
+        <p>All NCNN, ONNX, and PyTorch model weights are already tracked in Git — cloning brings everything down automatically.</p>
+
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — clone repo &amp; verify tracked YOLO models</span><button class="copy-btn">Copy</button></div>
+          <pre class="dynamic-code" data-tpl="repo-clone"></pre>
+        </div>
+
+        <p>Confirm the listing shows <code>model.ncnn.param</code>, <code>model.ncnn.bin</code>, and <code>yolo26n_640.onnx</code> (plus <code>yolo11n*</code> files). Large test videos (<code>geotag_vid_detection/data/*.mp4</code>) are gitignored, so copy them over via <code>scp</code> only if you want offline bench-test footage.</p>
+      </section>
+
+      <!-- STEP 4 -->
+      <section class="step-section" id="step-4" data-step="4">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">4</div>
+            <div>
+              <h3>Create Virtual Environment (<code>.venv</code>) &amp; Install Python Dependencies</h3>
+              <div class="section-sub">Use <code>&lt;repo&gt;/.venv</code> with <code>--system-site-packages</code> so both <code>pi_cmd_bridge.py</code> and <code>Picamera2</code> work cleanly</div>
+            </div>
+          </div>
+          <label class="done-toggle"><input type="checkbox" data-check="step-4" /> Done</label>
+        </div>
+
+        <div class="callout callout-warn">
+          <strong>Important repo discrepancy: <code>~/drone_env</code> vs <code>&lt;repo&gt;/.venv</code></strong>
+          <code>geotag_vid_detection/setup_pi.sh</code> creates <code>$HOME/drone_env</code>, while <code>pi_scripts/config/pi-cmd-bridge.service</code> and <code>pi_scripts/pi_cmd_bridge.py</code> explicitly look for <code>&lt;base-dir&gt;/.venv/bin/python</code>! Creating <strong><code>.venv</code> inside the repo root</strong> avoids duplicated environments and matches the systemd service and bridge code out of the box.
+        </div>
+
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — create .venv with system-site-packages (required for Picamera2)</span><button class="copy-btn">Copy</button></div>
+          <pre class="dynamic-code" data-tpl="venv-create"></pre>
+        </div>
+
+        <p>Choose your install profile (both preserve NumPy ABI compatibility with system <code>python3-picamera2</code>):</p>
+
+        <div class="tabs" data-tabgroup="pip-install">
+          <button class="tab-btn active" data-tab="pip-fast">Option A — Fast Inference-Only (Recommended for Pi)</button>
+          <button class="tab-btn" data-tab="pip-full">Option B — Full <code>requirements_pi.txt</code> (incl. PyTorch/Ultralytics)</button>
+        </div>
+
+        <div class="tab-panel active" data-tabgroup="pip-install" data-tab="pip-fast">
+          <p style="font-size:13.5px; color:var(--text-muted);">
+            <code>NcnnPersonDetector</code> and <code>OnnxPersonDetector</code> use native <code>ncnn</code> and <code>onnxruntime</code> directly — zero PyTorch or Ultralytics overhead at flight time! This installs much faster and saves hundreds of MB on the SD card.
+          </p>
+          <div class="code-wrap">
+            <div class="code-bar"><span>bash — lightweight runtime install (no PyTorch)</span><button class="copy-btn">Copy</button></div>
+            <pre class="dynamic-code" data-tpl="pip-fast"></pre>
+          </div>
+        </div>
+
+        <div class="tab-panel" data-tabgroup="pip-install" data-tab="pip-full">
+          <p style="font-size:13.5px; color:var(--text-muted);">
+            Matches <code>geotag_vid_detection/setup_pi.sh</code> exactly. Pick this only if you also plan to run <code>tools/export_ncnn.py</code> or <code>yolo_detector.py</code> directly on the Pi.
+          </p>
+          <div class="code-wrap">
+            <div class="code-bar"><span>bash — full requirements_pi.txt install</span><button class="copy-btn">Copy</button></div>
+            <pre class="dynamic-code" data-tpl="pip-full"></pre>
+          </div>
+        </div>
+
+        <div class="callout callout-warn">
+          <strong>Using <code>--gui</code> (live preview window on monitor or composite VTX)?</strong>
+          <code>requirements_pi.txt</code> installs <code>opencv-python-headless</code>, which has <strong>no GUI backend</strong> (<code>cv2.imshow()</code> will fail). If you need <code>--gui</code> on the Pi (for example, <code>pi_delivery_vision.py --gui</code> or composite VTX output from <code>pi_scout_runner.py --gui</code>), swap it for the GUI package inside <code>.venv</code>:
+          <code style="display:inline-block; margin-top:4px;">pip uninstall -y opencv-python-headless && pip install "opencv-python>=4.8.0"</code>
+          (ensure you also have the desktop session running so <code>DISPLAY=:0</code> or <code>wayland-0</code> exists).
+        </div>
+      </section>
+
+      <!-- STEP 5 -->
+      <section class="step-section" id="step-5" data-step="5">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">5</div>
+            <div>
+              <h3>Verify Pi CSI Camera (IMX219) &amp; Config Settings</h3>
+              <div class="section-sub">Check camera detection, vertical flip, HFOV, and <code>scout_config.yaml</code></div>
+            </div>
+          </div>
+          <label class="done-toggle"><input type="checkbox" data-check="step-5" /> Done</label>
+        </div>
+
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — verify camera hardware &amp; Picamera2 inside .venv</span><button class="copy-btn">Copy</button></div>
+          <pre class="dynamic-code" data-tpl="cam-test"></pre>
+        </div>
+
+        <h4>Key values to check in <code>geotag_vid_detection/config/scout_config.yaml</code></h4>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Setting</th>
+                <th>Repo Default</th>
+                <th>What to Verify After Rebuild</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>camera.width × height</code></td>
+                <td><code>1280 × 720</code></td>
+                <td>Lower CPU/power load on Pi 5. Use <code>1640 × 1232</code> only if you want full 4:3 IMX219 FOV.</td>
+              </tr>
+              <tr>
+                <td><code>camera.mount_pitch_deg</code></td>
+                <td><code>-90.0</code></td>
+                <td><code>-90.0</code> = nadir (straight down) for Swarm sweeps. <code>-30.0</code> / <code>-45.0</code> for oblique raycasting.</td>
+              </tr>
+              <tr>
+                <td><code>camera.hfov_deg</code></td>
+                <td><code>94.4</code></td>
+                <td>Wide-angle IMX219 cropped 720p ≈ <code>94.4°</code>; standard Pi Cam v2 ≈ <code>62.2°</code> (<code>camera_calibration.yaml</code> measures <code>62.43°</code>!). Set <code>calibration_file</code> if using calibration.</td>
+              </tr>
+              <tr>
+                <td><code>camera.invert_vertical</code></td>
+                <td><code>true</code></td>
+                <td>Set <code>false</code> if your camera ribbon/mount is right-side up (override anytime with <code>--no-invert-vertical</code>).</td>
+              </tr>
+              <tr>
+                <td><code>camera.shutter_us</code> / <code>exposure_mode</code></td>
+                <td><code>0</code> / <code>"sport"</code></td>
+                <td>Auto-exposure prioritizing fast shutter to reduce motion blur indoors &amp; outdoors.</td>
+              </tr>
+              <tr>
+                <td><code>detection.model_path</code></td>
+                <td><code>models/yolo26n_ncnn_model</code></td>
+                <td>Primary NCNN model; falls back to <code>models/yolo26n_640.onnx</code> if NCNN fails.</td>
+              </tr>
+              <tr>
+                <td><code>connection.min_satellites</code></td>
+                <td><code>10</code></td>
+                <td><strong>Note:</strong> <code>scout_sweep.py</code> &amp; <code>payload_delivery.py</code> gate at <code>8</code> sats. Lower to <code>8</code> if flying in 8–9 sat areas so vision doesn't fall back to default GPS!</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- STEP 6 -->
+      <section class="step-section" id="step-6" data-step="6">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">6</div>
+            <div>
+              <h3>Build, Install &amp; Configure <code>mavlink-router</code></h3>
+              <div class="section-sub">Route Cube Orange+ MAVLink to all three local UDP endpoints (<code>14551</code>, <code>14552</code>, <code>14553</code>)</div>
+            </div>
+          </div>
+          <label class="done-toggle"><input type="checkbox" data-check="step-6" /> Done</label>
+        </div>
+
+        <p><code>mavlink-router</code> is not in standard Raspberry Pi OS apt repositories, so build it from source with systemd support enabled.</p>
+
+        <h4>6a. Check your Pixhawk USB device ID first</h4>
+        <p>Plug in the Cube Orange+ / Pixhawk via USB and grab its persistent <code>by-id</code> path (paste it into the Customizer at the top if it differs!):</p>
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — identify Pixhawk USB serial port</span><button class="copy-btn">Copy</button></div>
+          <pre><code>ls -l /dev/serial/by-id/
+# Fallback if no by-id symlink appears:
+ls -l /dev/ttyACM* /dev/ttyUSB* /dev/serial0 2>/dev/null</code></pre>
+        </div>
+
+        <h4>6b. Build and install <code>mavlink-router</code></h4>
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — compile &amp; install mavlink-routerd + systemd unit</span><button class="copy-btn">Copy</button></div>
+          <pre><code>cd ~
+git clone --recurse-submodules https://github.com/mavlink-router/mavlink-router.git
+cd mavlink-router
+meson setup build --buildtype=release -Dsystemdsystemunitdir=/lib/systemd/system
+ninja -C build
+sudo ninja -C build install
+sudo mkdir -p /etc/mavlink-router</code></pre>
+        </div>
+
+        <h4>6c. Write <code>/etc/mavlink-router/main.conf</code></h4>
+        <div class="callout callout-warn">
+          <strong>Do NOT copy <code>pi_scripts/config/mavlink-router.conf</code> blindly!</strong>
+          The sample file in the repo only defines UDP port <code>14552</code> (missing <code>14551</code> for vision and <code>14553</code> for <code>pi_cmd_bridge.py</code>) and also adds an <code>air_esp32</code> UART endpoint. Use the complete config generated below instead — it matches both <code>REMOTE_LAUNCHER_ARCHITECTURE.md</code> and <code>SWARM_DELIVERY_ARCHITECTURE.md</code>.
+        </div>
+
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — create /etc/mavlink-router/main.conf</span><button class="copy-btn">Copy</button></div>
+          <pre class="dynamic-code" data-tpl="mavlink-conf"></pre>
+        </div>
+
+        <h4>6d. Enable &amp; start <code>mavlink-router.service</code></h4>
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — enable mavlink-router on boot</span><button class="copy-btn">Copy</button></div>
+          <pre><code>sudo systemctl daemon-reload
+sudo systemctl enable --now mavlink-router.service
+sudo systemctl status mavlink-router.service --no-pager
+# Watch live startup logs (Ctrl+C to exit):
+journalctl -u mavlink-router -n 40 --no-pager</code></pre>
+        </div>
+      </section>
+
+      <!-- STEP 7 -->
+      <section class="step-section" id="step-7" data-step="7">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">7</div>
+            <div>
+              <h3>Install &amp; Enable <code>pi-cmd-bridge.service</code></h3>
+              <div class="section-sub">Remote Command Bridge daemon (MAVLink component <code>192</code> on UDP <code>14553</code>)</div>
+            </div>
+          </div>
+          <label class="done-toggle"><input type="checkbox" data-check="step-7" /> Done</label>
+        </div>
+
+        <p>
+          <code>pi_cmd_bridge.py</code> autostarts after <code>mavlink-router.service</code>, emits a 1 Hz <code>HEARTBEAT</code> so the Pixhawk routes <code>TUNNEL</code> messages from TELEM (ESP32) to USB, manages vision + flight subprocesses, receives KML/target uploads, and streams confirmed survivors with zero-loss ACK retries.
+        </p>
+
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — write /etc/systemd/system/pi-cmd-bridge.service</span><button class="copy-btn">Copy</button></div>
+          <pre class="dynamic-code" data-tpl="bridge-service"></pre>
+        </div>
+
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — enable &amp; verify pi-cmd-bridge.service</span><button class="copy-btn">Copy</button></div>
+          <pre><code>sudo systemctl daemon-reload
+sudo systemctl enable --now pi-cmd-bridge.service
+sudo systemctl status pi-cmd-bridge.service --no-pager
+journalctl -u pi-cmd-bridge -n 40 --no-pager</code></pre>
+        </div>
+
+        <p style="font-size:13.5px; color:var(--text-muted);">
+          Healthy log line looks like: <code>[bridge] Listening on udpin:127.0.0.1:14553 (base_dir=..., sysid=...)</code> followed by <code>[bridge] Auto-detected Pixhawk SysID=1</code> (if <code>--sysid auto</code> is set and Pixhawk is connected).
+        </p>
+      </section>
+
+      <!-- STEP 8 -->
+      <section class="step-section" id="step-8" data-step="8">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">8</div>
+            <div>
+              <h3>Flight Controller (Pixhawk / Cube Orange+) Parameters</h3>
+              <div class="section-sub">Quick Mission Planner check so USB MAVLink, ESP32 TELEM, SysIDs, and servos match the Pi</div>
+            </div>
+          </div>
+          <label class="done-toggle"><input type="checkbox" data-check="step-8" /> Done</label>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Parameter</th>
+                <th>Value</th>
+                <th>Purpose</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>SERIAL0_PROTOCOL</code></td>
+                <td><code>2</code> (MAVLink 2)</td>
+                <td>USB connection to Raspberry Pi (default on Cube Orange+).</td>
+              </tr>
+              <tr>
+                <td><code>SERIALx_PROTOCOL</code></td>
+                <td><code>2</code> (MAVLink 2)</td>
+                <td>TELEM1 (<code>SERIAL1</code>) or TELEM2 (<code>SERIAL2</code>) connected to Air ESP32 DroneBridge.</td>
+              </tr>
+              <tr>
+                <td><code>SERIALx_BAUD</code></td>
+                <td><code>115</code> (115200)</td>
+                <td>Must match Air ESP32 UART baud (or <code>921</code> if ESP32 is configured for 921600).</td>
+              </tr>
+              <tr>
+                <td><code>SERIALx_OPTIONS</code> / <code>BRD_SER2_RTSCTS</code></td>
+                <td><code>0</code></td>
+                <td>Disable hardware CTS/RTS flow control if only TX/RX/GND are wired (critical on TELEM2!).</td>
+              </tr>
+              <tr>
+                <td><code>SYSID_THISMAV</code></td>
+                <td><code>1</code> / <code>2</code> / <code>3</code></td>
+                <td>Single-drone test: <code>1</code> (and set <code>P1: 1</code> in <code>swarm_launcher.py</code>). Multi-drone swarm: Scout=<code>1</code>, Payload 1=<code>2</code>, Payload 2=<code>3</code>.</td>
+              </tr>
+              <tr>
+                <td><code>SERVO9_FUNCTION</code>..<code>SERVO13_FUNCTION</code></td>
+                <td><code>0</code> (Disabled / RCPassThru)</td>
+                <td>Allows <code>payload_delivery.py</code> / <code>saketh_servo.py</code> to command AUX servos via <code>MAV_CMD_DO_SET_SERVO</code> (default closed <code>900 µs</code>).</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- STEP 9 -->
+      <section class="step-section" id="step-9" data-step="9">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">9</div>
+            <div>
+              <h3>End-to-End Verification &amp; Smoke Tests</h3>
+              <div class="section-sub">Verify Python deps, unit tests, MAVLink heartbeat, camera, and Ground Station link before flying</div>
+            </div>
+          </div>
+          <label class="done-toggle"><input type="checkbox" data-check="step-9" /> Done</label>
+        </div>
+
+        <h4>9a. Run dependency checks &amp; repo unit tests on the Pi</h4>
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — imports, model files &amp; unit tests</span><button class="copy-btn">Copy</button></div>
+          <pre class="dynamic-code" data-tpl="verify-tests"></pre>
+        </div>
+
+        <h4>9b. Verify MAVLink routing &amp; both services are running</h4>
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — check systemd services &amp; UDP heartbeat on 14552</span><button class="copy-btn">Copy</button></div>
+          <pre class="dynamic-code" data-tpl="verify-mav"></pre>
+        </div>
+
+        <h4>9c. Quick standalone script sanity checks</h4>
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — verify CLI entrypoints &amp; KML coverage planner</span><button class="copy-btn">Copy</button></div>
+          <pre class="dynamic-code" data-tpl="verify-cli"></pre>
+        </div>
+
+        <h4>9d. Connect from Windows Ground Station</h4>
+        <div class="code-wrap">
+          <div class="code-bar"><span>powershell — Windows laptop</span><button class="copy-btn">Copy</button></div>
+          <pre><code># First-time dependency install (if not already done):
+.venv\Scripts\pip.exe install -r ground_station\requirements.txt
+
+# Launch multi-drone Swarm Ground Station (recommended):
+.venv\Scripts\python.exe ground_station\swarm_launcher.py
+
+# Or legacy single-drone launcher:
+.venv\Scripts\python.exe ground_station\ground_launcher.py</code></pre>
+        </div>
+        <ol>
+          <li>Select the Ground ESP32 <strong>COM port</strong> (<code>115200</code> baud) and click <strong>Connect</strong>.</li>
+          <li>In <strong>Mission Planner</strong>, connect via <strong>UDP</strong> on port <code>14550</code>.</li>
+          <li>Confirm the Pi Bridge indicator turns <strong>green / Online</strong> (<code>comp 192</code>).</li>
+          <li>Click <strong>Start Vision</strong> (and verify logs stream cleanly into the terminal tab).</li>
+          <li><em>(Optional FPV)</em> Plug in the 5.8 GHz USB receiver, click <strong>Scan</strong>, pick the USB index (often <code>1</code> if laptop webcam is <code>0</code>), and click <strong>Start Video</strong>.</li>
+        </ol>
+      </section>
+
+      <!-- STEP 10 -->
+      <section class="step-section" id="step-10" data-step="10">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">10</div>
+            <div>
+              <h3>Known Repo Gotchas, Discrepancies &amp; SD Protection</h3>
+              <div class="section-sub">Real issues discovered by scanning the codebase — save hours of debugging</div>
+            </div>
+          </div>
+          <label class="done-toggle"><input type="checkbox" data-check="step-10" /> Done</label>
+        </div>
+
+        <details open>
+          <summary>1. <code>setup_pi.sh</code> creates <code>~/drone_env</code>, but <code>pi_cmd_bridge.py</code> looks for <code>&lt;repo&gt;/.venv</code></summary>
+          <div class="details-body">
+            If you ran <code>setup_pi.sh</code> instead of Step 4 above, either recreate <code>&lt;repo&gt;/.venv</code> or point <code>ExecStart</code> in <code>pi-cmd-bridge.service</code> to <code>~/drone_env/bin/python</code> (since <code>pi_cmd_bridge.py</code> falls back to <code>sys.executable</code> when <code>&lt;base-dir&gt;/.venv/bin/python</code> doesn't exist).
+          </div>
+        </details>
+
+        <details>
+          <summary>2. Sample <code>pi_scripts/config/mavlink-router.conf</code> only lists port <code>14552</code></summary>
+          <div class="details-body">
+            Without UDP endpoints <code>14551</code> (vision) and <code>14553</code> (<code>pi_cmd_bridge.py</code>), the Ground Station will never see <code>Pi Bridge (192): Online</code> and Scout vision won't receive Pixhawk telemetry. Step 6 above generates the full 3-endpoint config.
+          </div>
+        </details>
+
+        <details>
+          <summary>3. Known bug: <code>payload_delivery.py --dry-run</code> raises <code>TypeError</code></summary>
+          <div class="details-body">
+            Documented in <code>SWARM_DELIVERY_ARCHITECTURE.md</code>: <code>payload_delivery.py</code> calls <code>run_servo_dry_run(mav=..., servo_channels=..., ...)</code>, while <code>saketh_servo.py</code> defines <code>run_servo_dry_run(mav, args, channels)</code>. Test individual servos with <code>pi_scripts/test_servo.py --servo 9</code> instead until fixed.
+          </div>
+        </details>
+
+        <details>
+          <summary>4. GPS satellite gate mismatch: <code>10</code> (vision YAML) vs <code>8</code> (flight scripts)</summary>
+          <div class="details-body">
+            <code>geotag_vid_detection/config/scout_config.yaml</code> requires <code>min_satellites: 10</code>, while <code>scout_sweep.py</code> and <code>payload_delivery.py</code> default to <code>--min-sats 8</code>. At 8–9 satellites, the flight script will arm and fly while Scout vision may treat GPS as invalid and fall back to default coordinates. Either wait for 10+ sats or set <code>min_satellites: 8</code> in <code>scout_config.yaml</code>. (<code>pi_delivery_vision.py</code> does not use MAVLink and has no GPS gate.)
+          </div>
+        </details>
+
+        <details>
+          <summary>5. <code>opencv-python-headless</code> breaks <code>--gui</code> mode</summary>
+          <div class="details-body">
+            If you check <code>--gui</code> in the Ground Station Flag Editor or pass <code>--gui</code> to <code>pi_delivery_vision.py</code>, you must have standard <code>opencv-python</code> installed (not <code>opencv-python-headless</code>) and an active X11/Wayland session. <code>pi_cmd_bridge.py</code> automatically injects <code>DISPLAY=:0</code>, <code>XAUTHORITY</code>, <code>XDG_RUNTIME_DIR</code>, and <code>WAYLAND_DISPLAY</code> when launched from systemd.
+          </div>
+        </details>
+
+        <details>
+          <summary>6. <code>mavlink-router</code> port busy / orphaned python flight scripts</summary>
+          <div class="details-body">
+            If a script ever fails with <em>"Address already in use"</em> on <code>14552</code>, check for legacy <code>autonomy.service</code> (<code>sudo systemctl disable --now autonomy.service</code>) or kill orphaned scripts: <code>pkill -f "scout_sweep|payload_delivery|saketh"</code>.
+          </div>
+        </details>
+
+        <details>
+          <summary>7. Prevent future SD card corruption on the drone!</summary>
+          <div class="details-body">
+            <ul>
+              <li><strong>Never yank the LiPo immediately after stopping vision/recording</strong> — wait 5–10 s after <code>Stop Vision</code> so MP4 writers flush cleanly, then run <code>sudo shutdown -h now</code> whenever practical.</li>
+              <li>Use <strong>High Endurance</strong> microSD cards (SanDisk Max Endurance / Samsung PRO Endurance) rather than standard consumer cards.</li>
+              <li>Optionally consider installing <code>log2ram</code> so systemd journal / syslog writes stay in RAM instead of thrashing the SD card.</li>
+              <li>Once everything is verified working, take a quick <strong>backup image</strong> or keep a copy of <code>/etc/mavlink-router/main.conf</code>, <code>/etc/systemd/system/pi-cmd-bridge.service</code>, and <code>scout_config.yaml</code>.</li>
+            </ul>
+          </div>
+        </details>
+      </section>
+
+      <!-- REFERENCE SECTION -->
+      <section class="step-section" id="reference" data-step="ref">
+        <div class="section-head">
+          <div class="section-title-group">
+            <div class="step-pill">R</div>
+            <div>
+              <h3>Quick Reference — Files &amp; Everyday Ops</h3>
+              <div class="section-sub">Filter key repository scripts, services, and daily SSH commands</div>
+            </div>
+          </div>
+        </div>
+
+        <input type="text" class="search-input" id="ref-search" placeholder="Filter files, ports, or descriptions (e.g. direct, delivery, 14553, legacy)..." />
+
+        <div class="table-wrap">
+          <table id="ref-table">
+            <thead>
+              <tr>
+                <th>Path / Command</th>
+                <th>Status</th>
+                <th>Role / Port</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><code>pi_scripts/pi_cmd_bridge.py</code></td>
+                <td><span class="badge badge-green">Active Daemon</span></td>
+                <td>Systemd service (<code>pi-cmd-bridge.service</code>), UDP <code>:14553</code>, comp <code>192</code>. Starts/stops vision &amp; flight, relays logs, KML, targets &amp; survivors.</td>
+              </tr>
+              <tr>
+                <td><code>common/remote_cmd_codec.py</code></td>
+                <td><span class="badge badge-green">Core Shared</span></td>
+                <td>MAVLink 2 <code>TUNNEL</code> (<code>0x5243</code>) protocol, flag specs for all scout/vision/mission scripts.</td>
+              </tr>
+              <tr>
+                <td><code>geotag_vid_detection/pi_scout_pixhawk_direct.py</code></td>
+                <td><span class="badge badge-green">Seq 1 Default</span></td>
+                <td>Direct Pixhawk GPS closest-to-center Scout vision (no raycast), 20 m defaults, UDP <code>:14551</code> &amp; <code>:14560</code>.</td>
+              </tr>
+              <tr>
+                <td><code>geotag_vid_detection/pi_scout_runner.py</code></td>
+                <td><span class="badge badge-blue">Seq 1 Raycast</span></td>
+                <td>Full 3D raycasting Scout vision runner (<code>RayCastEngine</code>), UDP <code>:14551</code> &amp; <code>:14560</code>.</td>
+              </tr>
+              <tr>
+                <td><code>geotag_vid_detection/pi_delivery_vision.py</code></td>
+                <td><span class="badge badge-green">Seq 2 Default</span></td>
+                <td>Lightweight bbox + crosshair + head-anchor vision runner. No MAVLink port needed; UDP <code>:14560</code> only.</td>
+              </tr>
+              <tr>
+                <td><code>pi_scripts/scout_sweep.py</code></td>
+                <td><span class="badge badge-green">Seq 1 Flight</span></td>
+                <td>Lawnmower sweep mission runner (stops/yaws at turns, logs <code>scout_survivors.json</code>), UDP <code>:14552</code>.</td>
+              </tr>
+              <tr>
+                <td><code>pi_scripts/payload_delivery.py</code></td>
+                <td><span class="badge badge-green">Seq 2 Flight</span></td>
+                <td>Target navigation + visual head-centering + servo drop (channels <code>9–13</code>), UDP <code>:14552</code>.</td>
+              </tr>
+              <tr>
+                <td><code>pi_scripts/kml_coverage.py</code></td>
+                <td><span class="badge badge-blue">Planner</span></td>
+                <td>Generates edge-to-edge lawnmower sweep waypoints from convex/concave KML polygons.</td>
+              </tr>
+              <tr>
+                <td><code>geotag_vid_detection/config/scout_config.yaml</code></td>
+                <td><span class="badge badge-purple">Config</span></td>
+                <td>Central camera, detection, GPS gate, and output config for vision runners.</td>
+              </tr>
+              <tr>
+                <td><code>ground_station/swarm_launcher.py</code></td>
+                <td><span class="badge badge-green">GCS (Windows)</span></td>
+                <td>Multi-drone Ground Station GUI (Scout + Payload 1/2, survivor table, target upload, FPV video).</td>
+              </tr>
+              <tr>
+                <td><code>ground_station/ground_launcher.py</code></td>
+                <td><span class="badge badge-blue">GCS Legacy</span></td>
+                <td>Single-drone Ground Station GUI (<code>SysID 1</code>, <code>pi_scout_runner.py</code> + <code>saketh.py</code>).</td>
+              </tr>
+              <tr>
+                <td><code>pi_scripts/test_servo.py</code></td>
+                <td><span class="badge badge-amber">Bench Tool</span></td>
+                <td>Single-channel servo tester (use <code>--conn /dev/ttyACM0</code> if <code>mavlink-router</code> is stopped).</td>
+              </tr>
+              <tr>
+                <td><code>geotag_vid_detection/nidar_scout.service</code></td>
+                <td><span class="badge badge-red">Do NOT Enable</span></td>
+                <td>Legacy standalone service (conflicts with <code>pi-cmd-bridge</code> on camera &amp; port <code>14551</code>).</td>
+              </tr>
+              <tr>
+                <td><code>pi_scripts/config/autonomy.service</code></td>
+                <td><span class="badge badge-red">Do NOT Enable</span></td>
+                <td>Legacy FSM service (conflicts with <code>pi-cmd-bridge</code> on port <code>14552</code>).</td>
+              </tr>
+              <tr>
+                <td><code>pi_scripts/config/mavlink-router.conf</code></td>
+                <td><span class="badge badge-amber">Incomplete Sample</span></td>
+                <td>Repo sample only defines <code>14552</code>. Use the full config generated in Step 6 instead.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h4>Everyday SSH Cheat Sheet</h4>
+        <div class="code-wrap">
+          <div class="code-bar"><span>bash — monitor, restart, attach tmux, update code</span><button class="copy-btn">Copy</button></div>
+          <pre class="dynamic-code" data-tpl="ops-cheatsheet"></pre>
+        </div>
+      </section>
+
+      <footer>
+        Generated for <strong>sarx-drone</strong> (<code>Saketh-debug/sarx-gcs-</code>) — self-contained offline HTML guide (no external assets required).
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const STORAGE_CFG = "sarx_pi_guide_cfg_v1";
+      const STORAGE_DONE = "sarx_pi_guide_done_v1";
+      const STORAGE_THEME = "sarx_pi_guide_theme_v1";
+
+      const els = {
+        user: document.getElementById("cfg-user"),
+        repo: document.getElementById("cfg-repo"),
+        fcDev: document.getElementById("cfg-fc-dev"),
+        fcBaud: document.getElementById("cfg-fc-baud"),
+        sysid: document.getElementById("cfg-sysid"),
+        espDev: document.getElementById("cfg-esp-dev"),
+        tmux: document.getElementById("cfg-tmux"),
+        espOnPi: document.getElementById("cfg-esp-on-pi"),
+      };
+
+      function getCfg() {
+        return {
+          user: (els.user.value.trim() || "sarx"),
+          repo: (els.repo.value.trim().replace(/\/+$/, "") || "/home/sarx/Desktop/sgc"),
+          fcDev: (els.fcDev.value.trim() || "/dev/serial/by-id/usb-ArduPilot_CubeOrangePlus_XXXXXXXXXXXX-if00"),
+          fcBaud: els.fcBaud.value,
+          sysid: els.sysid.value,
+          espDev: (els.espDev.value.trim() || "/dev/ttyAMA0"),
+          tmux: els.tmux.checked,
+          espOnPi: els.espOnPi.checked,
+        };
+      }
+
+      function renderTemplates() {
+        const c = getCfg();
+        const repoParent = c.repo.substring(0, c.repo.lastIndexOf("/")) || `/home/${c.user}`;
+        const sysidFlag = c.sysid === "auto" ? "" : ` --sysid ${c.sysid}`;
+        const tmuxFlag = c.tmux ? " --tmux" : "";
+
+        const espBlock = c.espOnPi
+          ? `\n# --- Air ESP32 (ESP-NOW bridge) wired directly to Pi UART -------------------\n[UartEndpoint air_esp32]\nDevice = ${c.espDev}\nBaud = 115200\n`
+          : "";
+
+        const templates = {
+          "repo-clone":
+`mkdir -p "${repoParent}"
+git clone https://github.com/Saketh-debug/sarx-gcs-.git "${c.repo}"
+cd "${c.repo}"
+
+# Verify NCNN & ONNX models came through
+ls -lh geotag_vid_detection/models/yolo26n_ncnn_model/
+ls -lh geotag_vid_detection/models/yolo26n_640.onnx`,
+
+          "venv-create":
+`cd "${c.repo}"
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+python -m pip install --upgrade pip`,
+
+          "pip-fast":
+`cd "${c.repo}"
+source .venv/bin/activate
+
+# Keep NumPy ABI compatible with system python3-picamera2
+SYS_NP_MAJOR=$(/usr/bin/python3 -c 'import numpy; print(numpy.__version__.split(".")[0])' 2>/dev/null || true)
+CONSTRAINT_ARGS=""
+if [ "$SYS_NP_MAJOR" = "1" ]; then
+  echo "numpy>=1.24.0,<2.0.0" > /tmp/np_constraint.txt
+  CONSTRAINT_ARGS="-c /tmp/np_constraint.txt"
+fi
+
+pip install $CONSTRAINT_ARGS \\
+  "numpy>=1.24.0,<2.2.0" \\
+  "opencv-python-headless>=4.8.0" \\
+  "onnxruntime>=1.16.0" \\
+  "ncnn>=1.0.20240820" \\
+  "pymavlink>=2.4.40" \\
+  "pyserial>=3.5" \\
+  "pyyaml>=6.0"
+
+rm -f /tmp/np_constraint.txt`,
+
+          "pip-full":
+`cd "${c.repo}"
+source .venv/bin/activate
+
+SYS_NP_MAJOR=$(/usr/bin/python3 -c 'import numpy; print(numpy.__version__.split(".")[0])' 2>/dev/null || true)
+if [ "$SYS_NP_MAJOR" = "1" ]; then
+  echo "numpy>=1.24.0,<2.0.0" > /tmp/np_constraint.txt
+  pip install -c /tmp/np_constraint.txt -r geotag_vid_detection/requirements_pi.txt
+  rm -f /tmp/np_constraint.txt
+else
+  pip install -r geotag_vid_detection/requirements_pi.txt
+fi`,
+
+          "cam-test":
+`# 1. Confirm Linux / libcamera sees the IMX219 CSI sensor
+rpicam-hello --list-cameras
+
+# 2. Confirm Picamera2 imports inside the repo .venv
+source "${c.repo}/.venv/bin/activate"
+python -c "from picamera2 import Picamera2; p = Picamera2(); print('Sensor modes:', [m['size'] for m in p.sensor_modes]); p.close()"
+
+# 3. Check if rpicam-vid fallback exists
+which rpicam-vid || which libcamera-vid`,
+
+          "mavlink-conf":
+`sudo tee /etc/mavlink-router/main.conf > /dev/null <<'EOF'
+# /etc/mavlink-router/main.conf — SARX Companion Computer
+# Bridges Pixhawk / Cube Orange+ to all local UDP processes.
+
+[General]
+ReportStats = false
+MavlinkDialect = ardupilotmega
+
+# --- Pixhawk / Cube Orange+ (USB or UART) -----------------------------------
+[UartEndpoint cube]
+Device = ${c.fcDev}
+Baud = ${c.fcBaud}
+${espBlock}
+# --- Vision runner (pi_scout_pixhawk_direct.py / pi_scout_runner.py) --------
+[UdpEndpoint vision]
+Mode = Normal
+Address = 127.0.0.1
+Port = 14551
+
+# --- Flight / Mission (scout_sweep.py / payload_delivery.py / saketh*.py) ---
+[UdpEndpoint local_autonomy]
+Mode = Normal
+Address = 127.0.0.1
+Port = 14552
+
+# --- Remote Command Bridge (pi_cmd_bridge.py, comp 192) ---------------------
+[UdpEndpoint cmd_bridge]
+Mode = Normal
+Address = 127.0.0.1
+Port = 14553
+EOF
+
+cat /etc/mavlink-router/main.conf`,
+
+          "bridge-service":
+`sudo tee /etc/systemd/system/pi-cmd-bridge.service > /dev/null <<'EOF'
+[Unit]
+Description=SARX Pi Remote Command Bridge
+After=network.target mavlink-router.service
+Wants=mavlink-router.service
+
+[Service]
+Type=simple
+User=${c.user}
+WorkingDirectory=${c.repo}/pi_scripts
+ExecStart=${c.repo}/.venv/bin/python ${c.repo}/pi_scripts/pi_cmd_bridge.py --conn udpin:127.0.0.1:14553 --base-dir ${c.repo}${tmuxFlag}${sysidFlag}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat /etc/systemd/system/pi-cmd-bridge.service`,
+
+          "verify-tests":
+`cd "${c.repo}"
+source .venv/bin/activate
+
+# Core package imports
+python -c "import cv2, numpy, yaml, serial, ncnn, onnxruntime, pymavlink; print('All core imports OK')"
+
+# Unit tests
+python -m unittest common/test_swarm_components.py -v
+cd geotag_vid_detection && python -m unittest tests/test_pixhawk_direct.py -v && cd ..`,
+
+          "verify-mav":
+`# Check both services are active (enabled + running)
+sudo systemctl is-active mavlink-router.service pi-cmd-bridge.service
+sudo systemctl is-enabled mavlink-router.service pi-cmd-bridge.service
+
+# Confirm UDP sockets are bound (expect :14553 owned by pi_cmd_bridge.py)
+ss -ulnp | grep -E "1455[123]|14560"
+
+# Quick 5s heartbeat test on 14552 (only while no flight script is running)
+source "${c.repo}/.venv/bin/activate"
+python - <<'PY'
+from pymavlink import mavutil
+m = mavutil.mavlink_connection("udpin:127.0.0.1:14552", dialect="ardupilotmega")
+hb = m.wait_heartbeat(timeout=6)
+print("Heartbeat OK -> sysid:", hb.get_srcSystem(), "comp:", hb.get_srcComponent()) if hb else print("NO HEARTBEAT")
+PY`,
+
+          "verify-cli":
+`cd "${c.repo}"
+source .venv/bin/activate
+
+# Vision CLI sanity checks
+python geotag_vid_detection/pi_scout_pixhawk_direct.py --help | head -n 5
+python geotag_vid_detection/pi_delivery_vision.py --help | head -n 5
+
+# KML coverage planner smoke test
+python pi_scripts/kml_coverage.py --kml pi_scripts/boundary_cricket_ground.kml --alt 12 --spacing 5`,
+
+          "ops-cheatsheet":
+`# Live logs for both systemd services
+journalctl -u mavlink-router -f
+journalctl -u pi-cmd-bridge -f
+
+# Restart services after editing configs or pulling code
+sudo systemctl restart mavlink-router.service
+sudo systemctl restart pi-cmd-bridge.service
+
+# Pull latest repo updates on the Pi
+cd "${c.repo}" && git pull && sudo systemctl restart pi-cmd-bridge.service
+
+# Attach to tmux sessions (when --tmux is enabled; detach with Ctrl+B then D)
+tmux ls
+tmux attach -t video
+tmux attach -t flight
+
+# Safe shutdown before disconnecting drone LiPo
+sudo shutdown -h now`,
+        };
+
+        document.querySelectorAll(".dynamic-code").forEach((el) => {
+          const key = el.getAttribute("data-tpl");
+          if (templates[key] !== undefined) el.textContent = templates[key];
+        });
+
+        document.querySelectorAll("[data-bind='user']").forEach((el) => {
+          el.textContent = c.user;
+        });
+
+        try {
+          localStorage.setItem(STORAGE_CFG, JSON.stringify(c));
+        } catch {}
+      }
+
+      // Restore saved config
+      try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_CFG) || "null");
+        if (saved) {
+          if (saved.user) els.user.value = saved.user;
+          if (saved.repo) els.repo.value = saved.repo;
+          if (saved.fcDev) els.fcDev.value = saved.fcDev;
+          if (saved.fcBaud) els.fcBaud.value = saved.fcBaud;
+          if (saved.sysid) els.sysid.value = saved.sysid;
+          if (saved.espDev) els.espDev.value = saved.espDev;
+          els.tmux.checked = !!saved.tmux;
+          els.espOnPi.checked = !!saved.espOnPi;
+        }
+      } catch {}
+
+      Object.values(els).forEach((el) => {
+        el.addEventListener("input", renderTemplates);
+        el.addEventListener("change", renderTemplates);
+      });
+
+      document.getElementById("preset-sgc").addEventListener("click", () => {
+        els.user.value = "sarx";
+        els.repo.value = "/home/sarx/Desktop/sgc";
+        renderTemplates();
+      });
+      document.getElementById("preset-pi").addEventListener("click", () => {
+        els.user.value = "pi";
+        els.repo.value = "/home/pi/sarx-drone";
+        renderTemplates();
+      });
+
+      renderTemplates();
+
+      // Copy buttons
+      document.querySelectorAll(".copy-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const pre = btn.closest(".code-wrap").querySelector("pre");
+          const text = pre.textContent;
+          try {
+            await navigator.clipboard.writeText(text);
+          } catch {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            ta.remove();
+          }
+          const orig = btn.textContent;
+          btn.textContent = "Copied!";
+          btn.classList.add("copied");
+          setTimeout(() => {
+            btn.textContent = orig;
+            btn.classList.remove("copied");
+          }, 1400);
+        });
+      });
+
+      // Tabs
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const group = btn.closest(".tabs").getAttribute("data-tabgroup");
+          const tab = btn.getAttribute("data-tab");
+          document.querySelectorAll(`.tabs[data-tabgroup="${group}"] .tab-btn`).forEach((b) => {
+            b.classList.toggle("active", b === btn);
+          });
+          document.querySelectorAll(`.tab-panel[data-tabgroup="${group}"]`).forEach((p) => {
+            p.classList.toggle("active", p.getAttribute("data-tab") === tab);
+          });
+        });
+      });
+
+      // Checkboxes + progress tracking
+      const checks = Array.from(document.querySelectorAll("input[data-check]"));
+      let doneMap = {};
+      try {
+        doneMap = JSON.parse(localStorage.getItem(STORAGE_DONE) || "{}");
+      } catch {}
+
+      function updateProgress() {
+        let doneCount = 0;
+        checks.forEach((cb) => {
+          const key = cb.getAttribute("data-check");
+          const checked = !!doneMap[key];
+          cb.checked = checked;
+          cb.closest(".done-toggle").classList.toggle("checked", checked);
+          cb.closest("section.step-section").classList.toggle("completed", checked);
+          if (checked) doneCount++;
+        });
+        const pct = checks.length ? Math.round((doneCount / checks.length) * 100) : 0;
+        document.getElementById("progress-label").textContent = `${doneCount} / ${checks.length}`;
+        document.getElementById("progress-fill").style.width = `${pct}%`;
+        try {
+          localStorage.setItem(STORAGE_DONE, JSON.stringify(doneMap));
+        } catch {}
+      }
+
+      checks.forEach((cb) => {
+        cb.addEventListener("change", () => {
+          doneMap[cb.getAttribute("data-check")] = cb.checked;
+          updateProgress();
+        });
+      });
+      document.getElementById("reset-progress").addEventListener("click", () => {
+        doneMap = {};
+        updateProgress();
+      });
+      updateProgress();
+
+      // Theme toggle
+      const themeBtn = document.getElementById("theme-toggle");
+      function applyTheme(theme) {
+        document.documentElement.setAttribute("data-theme", theme);
+        themeBtn.textContent = theme === "dark" ? "Light Mode" : "Dark Mode";
+        try { localStorage.setItem(STORAGE_THEME, theme); } catch {}
+      }
+      try {
+        applyTheme(localStorage.getItem(STORAGE_THEME) || "dark");
+      } catch {
+        applyTheme("dark");
+      }
+      themeBtn.addEventListener("click", () => {
+        const cur = document.documentElement.getAttribute("data-theme");
+        applyTheme(cur === "dark" ? "light" : "dark");
+      });
+
+      // Active TOC highlighting
+      const navLinks = Array.from(document.querySelectorAll("#toc a"));
+      const sections = navLinks.map((a) => document.querySelector(a.getAttribute("href"))).filter(Boolean);
+      const observer = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              const id = "#" + entry.target.id;
+              navLinks.forEach((a) => a.classList.toggle("active", a.getAttribute("href") === id));
+            }
+          });
+        },
+        { rootMargin: "-20% 0px -65% 0px" }
+      );
+      sections.forEach((s) => observer.observe(s));
+
+      // Reference table filter
+      const searchInput = document.getElementById("ref-search");
+      const rows = Array.from(document.querySelectorAll("#ref-table tbody tr"));
+      searchInput.addEventListener("input", () => {
+        const q = searchInput.value.trim().toLowerCase();
+        rows.forEach((tr) => {
+          tr.style.display = !q || tr.textContent.toLowerCase().includes(q) ? "" : "none";
+        });
+      });
+    })();
+  </script>
+</body>
+</html>
