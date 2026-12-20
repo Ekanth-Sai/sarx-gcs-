@@ -15,11 +15,11 @@ The mission is split into two distinct sequences coordinated through a **Point-t
    * Continuously runs the downward-facing (`-90°`) vision pipeline (`pi_scout_pixhawk_direct.py` by default in `swarm_launcher.py` for direct Pixhawk GPS sampling at each person's closest-to-center frame, or `pi_scout_runner.py` for raycasting), marks unique survivors, saves a local backup (`pi_scripts/scout_survivors.json`), and streams every confirmed survivor coordinate in real time back to the Ground Station with **zero-loss ACK + gap recovery**.
    * Returns to the stored launch/takeoff coordinate (or `--land`) and lands automatically.
 
-2. **Sequence 2 — Payload Delivery Drone (`pi_scripts/payload_delivery.py` + `pi_scout_runner.py`):**
-   * Receives assigned survivor coordinates from the Ground Station Survivor Table (uploaded over MAVLink `TUNNEL` as `pi_scripts/staged_targets.json`).
+2. **Sequence 2 — Payload Delivery Drone (`pi_scripts/payload_delivery.py` + `geotag_vid_detection/pi_delivery_vision.py`):**
+   * Receives assigned survivor coordinates from the Ground Station Survivor Table (uploaded over MAVLink `TUNNEL` as `pi_scripts/staged_targets.json`), **or** reads `pi_scripts/scout_survivors.json` / any custom JSON or `.kml` directly via `--targets`.
    * Takes off to cruise altitude (`--alt`, default `12.0 m`) with active Pixhawk AUX payload servos closed (`900 µs`).
-   * Flies to each survivor GPS coordinate, then switches to **closed-loop visual centering** using live person bounding boxes streamed by `pi_scout_runner.py` over local UDP (`127.0.0.1:14560`).
-   * Uses `MAV_FRAME_BODY_OFFSET_NED` velocity commands to align the drone over the person's head (`--head-y-ratio`, default `0.35` from top of bounding box), descends to `--drop-alt` (`6.0 m`) while maintaining alignment, triggers the next servo in `--servo-channels` (`9,10,11,12,13` minus `--ignore-servos`), climbs back to cruise altitude, and proceeds to the next survivor before returning to land.
+   * Flies to each survivor GPS coordinate, then switches to **closed-loop visual centering** using live person bounding boxes streamed by `pi_delivery_vision.py` over local UDP (`127.0.0.1:14560`) — with zero raycasting, tracking, dedup, or MAVLink overhead in the vision process.
+   * Uses `MAV_FRAME_BODY_OFFSET_NED` velocity commands to align the drone over the person's head (`--head-y-ratio`, default `0.35` from top of bounding box), descends to `--drop-alt` (`6.0 m`) while maintaining alignment, re-centers briefly at `--drop-alt`, triggers the next servo in `--servo-channels` (`9,10,11,12,13` minus `--ignore-servos`), climbs back to cruise altitude, and proceeds to the next survivor before returning to land.
 
 ---
 
@@ -52,9 +52,10 @@ The mission is split into two distinct sequences coordinated through a **Point-t
                           [Pixhawk FC]              [Pixhawk FC]
                                 │                         │
                         [mavlink-router]          [mavlink-router]
-                         ├── :14551 -> pi_scout_runner.py (comp 193) <──> UDP :14560
+                         ├── :14551 -> pi_scout_pixhawk_direct.py / pi_scout_runner.py (comp 193) <──> UDP :14560
                          ├── :14552 -> scout_sweep.py / payload_delivery.py (comp 191)
                          └── :14553 -> pi_cmd_bridge.py (comp 192)
+                        (Sequence 2 vision: pi_delivery_vision.py uses no MAVLink port; UDP :14560 only)
 ```
 
 ### Guaranteeing Zero Survivor Coordinate Loss Over ESP-NOW
@@ -72,7 +73,7 @@ The mission is split into two distinct sequences coordinated through a **Point-t
   * `MSG_TARGETS_META` (`11`) & `MSG_TARGETS_CHUNK` (`12`) — zlib-compressed, CRC32-verified target list upload (`CMD_TARGETS_UPLOAD = 9`).
   * `CMD_SYNC_SURVIVORS` (`8`) — gap-recovery sync request (`since_id`).
 * **Extended status:** `make_status` / `parse_status` now include `survivor_count` (`sv`).
-* **New & updated flag specs:** `SCOUT_DIRECT_FLAG_SPEC` (`get_scout_flag_spec()`, `SCOUT_SCRIPTS`), updated `SCOUT_SWEEP_FLAG_SPEC` (covering `--speed`, `--corner-delay`, `--post-yaw-delay`, `--settle-speed`, `--settle-timeout`, `--yaw-tol`, `--yaw-timeout`, `--turn-angle-deg`, `--plan-grid`, `--raw-waypoints`, `--use-kml-alt`, `--edge-margin`), and `PAYLOAD_DELIVERY_FLAG_SPEC`, registered in `MISSION_SCRIPTS` and `get_mission_flag_spec()`.
+* **New & updated flag specs:** `SCOUT_DIRECT_FLAG_SPEC` and `DELIVERY_VISION_FLAG_SPEC` (`get_scout_flag_spec()`, `SCOUT_SCRIPTS`), updated `SCOUT_SWEEP_FLAG_SPEC` (covering `--speed`, `--corner-delay`, `--post-yaw-delay`, `--settle-speed`, `--settle-timeout`, `--yaw-tol`, `--yaw-timeout`, `--turn-angle-deg`, `--plan-grid`, `--raw-waypoints`, `--use-kml-alt`, `--edge-margin`), and `PAYLOAD_DELIVERY_FLAG_SPEC`, registered in `MISSION_SCRIPTS` and `get_mission_flag_spec()`.
 
 ### 2. `geotag_vid_detection/pi_scout_runner.py` (Modified)
 * Added `--center-circle-ratio` (default `0.35`) to draw a center target circle + crosshair on annotated video, and `--center-only` (default `False`) to optionally restrict survivor confirmation to the center circle.
@@ -106,7 +107,7 @@ The mission is split into two distinct sequences coordinated through a **Point-t
 * Dedicated multi-drone Ground Station GUI built on the `SerialMavlinkBridge` / `VideoCaptureWorker` patterns of `ground_launcher.py`:
   * Single COM port -> Mission Planner UDP splitter (`14550`, UDP or UDPCI) with per-SysID heartbeat/telemetry tracking (`Scout`, `Payload 1`, `Payload 2`).
   * **Detected Survivors Table** with real-time zero-loss updates, manual coordinate entry, CSV/JSON import/export, and assignment buttons (`Assign -> Payload 1/2`, `Assign All -> Active`).
-  * Sequence 1 (**Scout Drone**) and Sequence 2 (**Payload Delivery Drone**) control cards, Scout Vision script selector (`pi_scout_pixhawk_direct.py` default / `pi_scout_runner.py`), quick sweep controls (`KML`, `Alt`, `Speed`, `Corner(s)`, `Delay`, `Plan Grid`, `Dry Run`), Flag Editors, tabbed per-drone consoles, `STATUSTEXT` log, and 5.8 GHz FPV Live Video panel.
+  * Sequence 1 (**Scout Drone**) and Sequence 2 (**Payload Delivery Drone**) control cards, Scout Vision script selector (`pi_scout_pixhawk_direct.py` default / `pi_scout_runner.py`), Payload Vision defaulted to `pi_delivery_vision.py`, quick sweep controls (`KML`, `Alt`, `Speed`, `Corner(s)`, `Delay`, `Plan Grid`, `Dry Run`), Flag Editors, tabbed per-drone consoles, `STATUSTEXT` log, and 5.8 GHz FPV Live Video panel.
 
 ### 8. `common/test_swarm_components.py` (Created)
 * Unit tests covering `MSG_SURVIVOR` double-precision packing & ACK, `MSG_STATUS` & flag specs, `TargetsReceiver` chunk reassembly, 4-point KML coverage generation, and head-centering velocity signs.
@@ -122,6 +123,13 @@ The mission is split into two distinct sequences coordinated through a **Point-t
 ### 10. `geotag_vid_detection/tests/test_pixhawk_direct.py` (Created)
 * Unit tests covering 20 m default isolation from raycast YAML settings, exact closest-to-center local-minimum selection, track-exit flush, hover dwell flush, attitude tilt gating + live-GPS preference over defaults, UDP `:14560` control protocol compatibility, and normalized center-distance bounds.
 
+### 11. `geotag_vid_detection/pi_delivery_vision.py` (Created)
+* Dedicated lightweight **Payload Delivery Vision Runner** (no raycasting, no camera-angle/HFOV math, no tracker, no dedup table, no MAVLink dependency).
+* Reuses `ThreadedCamera` and `NcnnPersonDetector` (with `OnnxPersonDetector` fallback) and serves the exact same `127.0.0.1:14560` UDP JSON control protocol (`start` / `stop` / `status`, `detections`, `det_age_s`, `frame_seq`, `frame_w`, `frame_h`; returns empty `all_survivors: []`). Accepts and ignores `--port`/`--baud` so `pi_cmd_bridge.py` launches it cleanly without changes.
+* Records both annotated (`<timestamp>.mp4`) and raw (`<timestamp>_raw.mp4`) videos into `output/YYYY-MM-DD_HH-MM-SS_delivery/` (unless `--no-record`), finalizing MP4 writers before stopping the camera on shutdown.
+* Renders a **`(0.5, 0.5)` crosshair**, center tolerance rectangle (`--center-tol`, default `0.12`), primary target bbox, head-anchor dot (`--head-y-ratio`, default `0.35`), and connecting arrow (orange `ADJUSTING` -> green `ALIGNED`), plus an optional **`--gui`** live preview window (with safe headless fallback and live standby crosshair view).
+* Wired into `common/remote_cmd_codec.py` (`DELIVERY_VISION_FLAG_SPEC`, `SCOUT_SCRIPTS`, `get_scout_flag_spec()`) and `ground_station/swarm_launcher.py` (Sequence 2 Payload Vision).
+
 ---
 
 ## 5. Configuration Notes & Findings to Keep in Mind
@@ -129,16 +137,18 @@ The mission is split into two distinct sequences coordinated through a **Point-t
 1. **Single-Drone Emulation vs. Multi-Drone Swarm (`SYSID_THISMAV`):**
    * **Single drone right now (`SYSID_THISMAV = 1`):** In `swarm_launcher.py`, set `P1:` to `1` (same as `Scout: 1`), run Sequence 1 (`Start Vision` -> `Start Scout Sweep`), wait for landing, click `Assign All -> Active` -> `Send Assigned Targets`, then run Sequence 2 (`Start Delivery`).
    * **Multi-drone later:** Set `SYSID_THISMAV` on each Pixhawk to `1` (Scout), `2` (Payload 1), `3` (Payload 2) and keep `Scout: 1`, `P1: 2`, `P2: 3` in `swarm_launcher.py`.
-2. **YOLO Model Path Mismatch:**
-   * `geotag_vid_detection/models/` contains `yolo26n_ncnn_model/` (and `yolo26n_640.onnx`), whereas `common/remote_cmd_codec.py` (`SCOUT_FLAG_SPEC`) and `pi_scripts/pi_cmd_bridge.py` still default `--model` to `"models/yolo26n_640_ncnn_model"`. Unless that folder exists on your Pi, set `--model` to `models/yolo26n_ncnn_model` in Vision Flags (otherwise `pi_scout_runner.py` falls back to `models/yolo26n_640.onnx`).
+2. **YOLO Model Path:**
+   * `geotag_vid_detection/models/` contains `yolo26n_ncnn_model/` (and `yolo26n_640.onnx`). `common/remote_cmd_codec.py`, `pi_scripts/pi_cmd_bridge.py`, and `geotag_vid_detection/config/scout_config.yaml` all default `--model` to `models/yolo26n_ncnn_model`.
 3. **GPS Satellite Gate (`10` vs `8`):**
-   * `geotag_vid_detection/config/scout_config.yaml` uses `min_satellites: 10` while `scout_sweep.py` / `payload_delivery.py` use `--min-sats 8`. Ensure at least 10 satellites (or adjust `scout_config.yaml`) so `pi_scout_runner.py` does not fall back to default coordinates when flying at 8–9 satellites.
+   * `geotag_vid_detection/config/scout_config.yaml` uses `min_satellites: 10` while `scout_sweep.py` / `payload_delivery.py` use `--min-sats 8`. Ensure at least 10 satellites (or adjust `scout_config.yaml`) so Scout vision scripts do not fall back to default coordinates when flying at 8–9 satellites. (`pi_delivery_vision.py` does not connect to MAVLink and has no satellite gate.)
 4. **Pi `mavlink-router` Endpoints:**
-   * Ensure `/etc/mavlink-router/main.conf` on each Pi defines UDP endpoints for `14551` (`pi_scout_runner.py`), `14552` (`scout_sweep.py` / `payload_delivery.py`), and `14553` (`pi_cmd_bridge.py`).
-5. **Raycasting (`pi_scout_runner.py`) vs. Direct Live Pixhawk GPS (`pi_scout_pixhawk_direct.py`):**
+   * Ensure `/etc/mavlink-router/main.conf` on each Pi defines UDP endpoints for `14551` (Scout vision), `14552` (`scout_sweep.py` / `payload_delivery.py`), and `14553` (`pi_cmd_bridge.py`). The repo's sample `pi_scripts/config/mavlink-router.conf` only lists `14552`.
+5. **Raycasting (`pi_scout_runner.py`) vs. Direct Live Pixhawk GPS (`pi_scout_pixhawk_direct.py`) vs. Delivery Vision (`pi_delivery_vision.py`):**
    * `pi_scout_runner.py` uses `RayCastEngine.pixel_to_geotag()` to project pixel coordinates onto the ground plane.
-   * For `-90°` nadir `20 m` sweeps where Sequence 2 (`payload_delivery.py`) handles final visual alignment, use the dedicated `geotag_vid_detection/pi_scout_pixhawk_direct.py` runner instead—it records the Pixhawk's live GPS at each track's closest-to-center frame with zero raycast math while preserving the `127.0.0.1:14560` UDP interface.
-   * `pi_scripts/pi_cmd_bridge.py` accepts `"script"` on `CMD_START_SCOUT` via `rc.SCOUT_SCRIPTS` / `rc.get_scout_flag_spec()`, and `swarm_launcher.py` defaults Sequence 1 Vision to `pi_scout_pixhawk_direct.py` (while allowing switching back to `pi_scout_runner.py`).
+   * For `-90°` nadir `20 m` Scout sweeps, use `geotag_vid_detection/pi_scout_pixhawk_direct.py` — it records the Pixhawk's live GPS at each track's closest-to-center frame with zero raycast math.
+   * For Sequence 2 payload delivery, `swarm_launcher.py` now uses `geotag_vid_detection/pi_delivery_vision.py` — pure person bbox detection, `(0.5, 0.5)` crosshair + head-anchor vector overlay, video recording, and optional `--gui` live preview with no raycasting or MAVLink.
+6. **Known Bug — `payload_delivery.py --dry-run`:**
+   * `payload_delivery.py` currently calls `run_servo_dry_run(mav=..., servo_channels=..., open_pwm=..., close_pwm=..., dwell_s=...)`, whereas `saketh_servo.py` defines `run_servo_dry_run(mav, args, channels)`. Fix that call before relying on `payload_delivery.py --dry-run`.
 
 ---
 
@@ -152,8 +162,17 @@ The mission is split into two distinct sequences coordinated through a **Point-t
   ```powershell
   .venv\Scripts\python.exe geotag_vid_detection\pi_scout_pixhawk_direct.py --standby
   ```
+* **Run Delivery Vision Standalone (Pi / Local, with live crosshair preview):**
+  ```powershell
+  .venv\Scripts\python.exe geotag_vid_detection\pi_delivery_vision.py --gui
+  ```
+* **Standalone SSH Testing on Pi (without Ground Station / `pi_cmd_bridge.py`):**
+  1. Sequence 1 (two terminals): run `pi_scout_pixhawk_direct.py --standby --port udpin:127.0.0.1:14551` and `scout_sweep.py --kml <file.kml> --alt 20 --conn udpin:127.0.0.1:14552`. Confirmed coordinates are saved locally to `pi_scripts/scout_survivors.json`.
+  2. Sequence 2 (two terminals): run `pi_delivery_vision.py --standby` (add `--gui` if a display is attached) and `payload_delivery.py --targets pi_scripts/scout_survivors.json --alt 12 --drop-alt 6 --conn udpin:127.0.0.1:14552`.
+  3. Custom target JSON: `payload_delivery.py --targets` accepts `{"targets": [...]}`, `{"survivors": [...]}`, a bare list `[...]`, or a `.kml` file (with `lat`/`latitude`, `lon`/`longitude`, and optional `id`/`survivor_id` and `alt`).
 * **Verified Checks:**
-  * `py_compile` passed on `pi_scripts/saketh_servo.py`, `pi_scripts/scout_sweep.py`, `pi_scripts/kml_coverage.py`, `geotag_vid_detection/pi_scout_pixhawk_direct.py`, and `geotag_vid_detection/tests/test_pixhawk_direct.py`.
+  * `py_compile` passed on `pi_scripts/saketh_servo.py`, `pi_scripts/scout_sweep.py`, `pi_scripts/kml_coverage.py`, `geotag_vid_detection/pi_scout_pixhawk_direct.py`, `geotag_vid_detection/tests/test_pixhawk_direct.py`, `geotag_vid_detection/pi_delivery_vision.py`, `common/remote_cmd_codec.py`, and `ground_station/swarm_launcher.py`.
   * `common/test_swarm_components.py`: **5/5 unit tests passed**.
-  * `geotag_vid_detection/tests/test_pixhawk_direct.py`: **7/7 unit tests passed**; `pi_scout_pixhawk_direct.py --help` exited `0`.
+  * `geotag_vid_detection/tests/test_pixhawk_direct.py`: **7/7 unit tests passed**; `pi_scout_pixhawk_direct.py --help` and `pi_delivery_vision.py --help` exited `0`.
+  * Smoke test passed for `DELIVERY_VISION_FLAG_SPEC`, `compute_head_error`, and `draw_delivery_overlay`.
   * Verified `pi_scripts/boundary_cricket_ground.kml` with `kml_coverage.py` (`4` vertices, `354.4 m²`, `5` strips / `10` waypoints, `129.0 m` at `--alt 12 --spacing 5`), and verified an 8-vertex concave U-shape `<Polygon>` (`3878.3 m²`, `11` strips / `22` waypoints) round-tripping through `export_waypoints_kml()` and `saketh_servo.parse_kml()`.

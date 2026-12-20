@@ -346,6 +346,7 @@ def parse_targets_chunk(frame: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 SCOUT_SCRIPTS = (
     "pi_scout_runner.py",
     "pi_scout_pixhawk_direct.py",
+    "pi_delivery_vision.py",
 )
 DEFAULT_SCOUT_SCRIPT = "pi_scout_runner.py"
 
@@ -395,6 +396,25 @@ SCOUT_DIRECT_FLAG_SPEC = [
     ("--out-video", "str", False, "", "Output video filename"),
     ("--standby", "bool", False, "1", "Start in standby (wait for mission)"),
     ("--gui", "bool", False, "1", "Show live OpenCV window on Pi display/VTX"),
+    ("--no-record", "bool", False, "1", "Disable video recording"),
+]
+
+DELIVERY_VISION_FLAG_SPEC = [
+    ("--model", "str", True, "models/yolo26n_ncnn_model", "YOLO model path"),
+    ("--fps", "float", True, "6", "Target detection FPS"),
+    ("--conf", "float", False, "0.25", "Confidence threshold"),
+    ("--imgsz", "int", False, "640", "Inference image size"),
+    ("--threads", "int", False, "4", "CPU threads"),
+    ("--width", "int", False, "1280", "Camera capture width (px)"),
+    ("--height", "int", False, "720", "Camera capture height (px)"),
+    ("--head-y-ratio", "float", False, "0.35", "BBox Y anchor for head (0=top, 0.5=center)"),
+    ("--center-tol", "float", False, "0.12", "Normalized center tolerance box (0..1)"),
+    ("--source", "str", False, "0", "Camera source index or video path"),
+    ("--out-video", "str", False, "", "Output video filename"),
+    ("--invert-vertical", "bool", False, "1", "Flip camera vertically"),
+    ("--no-invert-vertical", "bool", False, "1", "Disable vertical camera flip"),
+    ("--standby", "bool", False, "1", "Start in standby (wait for UDP start)"),
+    ("--gui", "bool", False, "1", "Show live preview window with (0.5, 0.5) crosshair"),
     ("--no-record", "bool", False, "1", "Disable video recording"),
 ]
 
@@ -527,9 +547,12 @@ PAYLOAD_DELIVERY_FLAG_SPEC = [
 
 
 def get_scout_flag_spec(script_name: str) -> list:
-    """Return the CLI flag specification for the selected scout vision script."""
-    if script_name.strip() == "pi_scout_pixhawk_direct.py":
+    """Return the CLI flag specification for the selected scout/vision script."""
+    name = script_name.strip()
+    if name == "pi_scout_pixhawk_direct.py":
         return SCOUT_DIRECT_FLAG_SPEC
+    if name == "pi_delivery_vision.py":
+        return DELIVERY_VISION_FLAG_SPEC
     return SCOUT_FLAG_SPEC
 
 

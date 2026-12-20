@@ -5,8 +5,8 @@ Connects to a single Ground ESP32 (DroneBridge point-to-multipoint) COM port,
 forwards raw MAVLink to Mission Planner over UDP, and routes TUNNEL commands,
 logs, KMLs, survivor coordinates, and target lists by MAVLink System ID:
   - Scout Drone      (default SysID 1): pi_scout_pixhawk_direct.py (or pi_scout_runner.py) + scout_sweep.py
-  - Payload Drone 1  (default SysID 2): pi_scout_runner.py + payload_delivery.py
-  - Payload Drone 2  (default SysID 3): pi_scout_runner.py + payload_delivery.py
+  - Payload Drone 1  (default SysID 2): pi_delivery_vision.py + payload_delivery.py
+  - Payload Drone 2  (default SysID 3): pi_delivery_vision.py + payload_delivery.py
 
 Survivor coordinates detected by the Scout are streamed immediately via
 MSG_SURVIVOR with MSG_SURVIVOR_ACK + gap-sync recovery to guarantee zero loss.
@@ -604,11 +604,8 @@ class SwarmLauncherApp:
         }
 
         self._payload_vision_flags: Dict[str, Any] = {
-            flag: val for flag, _k, en, val, _h in rc.SCOUT_FLAG_SPEC if en and val != ""
+            flag: val for flag, _k, en, val, _h in rc.DELIVERY_VISION_FLAG_SPEC if en and val != ""
         }
-        self._payload_vision_flags["--tilt"] = "-90.0"
-        self._payload_vision_flags["--hfov"] = "94.4"
-        self._payload_vision_flags["--center-circle-ratio"] = "0.35"
 
         self._payload_delivery_flags: Dict[str, Any] = {
             flag: val for flag, _k, en, val, _h in rc.PAYLOAD_DELIVERY_FLAG_SPEC if en and val != ""
@@ -1189,8 +1186,8 @@ class SwarmLauncherApp:
 
         FlagEditorDialog(
             self.root,
-            "Payload Vision Flags (pi_scout_runner.py)",
-            rc.SCOUT_FLAG_SPEC,
+            "Payload Vision Flags (pi_delivery_vision.py)",
+            rc.DELIVERY_VISION_FLAG_SPEC,
             self._payload_vision_flags,
             _apply,
         )
@@ -1316,13 +1313,15 @@ class SwarmLauncherApp:
         if not self.bridge:
             return
         try:
-            rc.build_flag_args(rc.SCOUT_FLAG_SPEC, self._payload_vision_flags)
+            rc.build_flag_args(rc.DELIVERY_VISION_FLAG_SPEC, self._payload_vision_flags)
         except ValueError as exc:
             self._set_note(f"[Payload Vision] Invalid flag: {exc}")
             return
+        payload = dict(self._payload_vision_flags)
+        payload["script"] = "pi_delivery_vision.py"
         sysid = self._active_payload_sysid()
-        self._set_note(f"[Sys{sysid}] Starting Payload Vision...")
-        self.bridge.send_command(sysid, rc.CMD_START_SCOUT, args_dict=dict(self._payload_vision_flags))
+        self._set_note(f"[Sys{sysid}] Starting Payload Vision (pi_delivery_vision.py)...")
+        self.bridge.send_command(sysid, rc.CMD_START_SCOUT, args_dict=payload)
 
     def _upload_assigned_targets(self) -> None:
         if not self.bridge:
