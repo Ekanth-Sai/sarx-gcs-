@@ -2,7 +2,8 @@
 """Scout Drone Area-Sweep Mission Script.
 
 Flies an ordered waypoint .kml path (or auto-plans a coverage grid when
---plan-grid is passed or the KML contains a <Polygon>) in GUIDED mode.
+--plan-grid is passed, the KML contains a <Polygon>, or the KML has >=3
+boundary points without --raw-waypoints) in GUIDED mode.
 
 At every corner/turn waypoint (or final strip endpoint), the Scout executes:
   1. Reach waypoint within --accept-radius and decelerate (<= --settle-speed)
@@ -175,8 +176,10 @@ def _load_sweep_waypoints(
     args: argparse.Namespace, launch_pt: Optional[Tuple[float, float]]
 ) -> Tuple[List[Waypoint], str]:
     """Load ordered sweep waypoints directly or plan coverage from a boundary KML."""
-    _, is_polygon = parse_kml_boundary_with_kind(args.kml)
-    use_planner = bool(args.plan_grid) or (is_polygon and not args.raw_waypoints)
+    raw_pts, is_polygon = parse_kml_boundary_with_kind(args.kml)
+    use_planner = bool(args.plan_grid) or (
+        not args.raw_waypoints and (is_polygon or len(raw_pts) >= 3)
+    )
 
     if use_planner:
         sweep_angle: Optional[float] = None
@@ -744,7 +747,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--kml",
         required=True,
-        help="Ordered waypoint .kml file (or boundary .kml when --plan-grid or <Polygon>)",
+        help="Boundary .kml file (>=3 points auto-plans sweep unless --raw-waypoints)",
     )
     p.add_argument("--alt", type=float, default=15.0, help="Survey altitude in meters")
     p.add_argument(
