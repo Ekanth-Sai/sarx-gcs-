@@ -138,6 +138,8 @@ class SerialMavlinkBridge:
 
         self._mav_tx = mavlink2.MAVLink(None, srcSystem=255, srcComponent=190)
         self._mav_rx = mavlink2.MAVLink(None)
+        self._pi_sysid: Optional[int] = None
+        self._fc_sysid: Optional[int] = None
         self._seq = 0
         self._pending_acks: Dict[int, Dict[str, Any]] = {}
         self._rx_parse_queue: "queue.Queue[bytes]" = queue.Queue(maxsize=512)
@@ -330,10 +332,15 @@ class SerialMavlinkBridge:
         mtype = msg.get_type()
         if mtype == "HEARTBEAT":
             src_comp = msg.get_srcComponent()
+            src_sys = int(msg.get_srcSystem() or 0)
             if src_comp == rc.COMP_PI_BRIDGE:
-                self._on_event({"kind": "pi_hb", "ts": time.time()})
+                if src_sys > 0:
+                    self._pi_sysid = src_sys
+                self._on_event({"kind": "pi_hb", "ts": time.time(), "sysid": src_sys})
             elif src_comp == rc.COMP_AUTOPILOT:
-                self._on_event({"kind": "fc_hb", "ts": time.time()})
+                if src_sys > 0:
+                    self._fc_sysid = src_sys
+                self._on_event({"kind": "fc_hb", "ts": time.time(), "sysid": src_sys})
             return
 
         if mtype == "GLOBAL_POSITION_INT":
@@ -420,8 +427,9 @@ class SerialMavlinkBridge:
         padded = list(payload[: rc.TUNNEL_MAX_PAYLOAD])
         if len(padded) < rc.TUNNEL_MAX_PAYLOAD:
             padded.extend([0] * (rc.TUNNEL_MAX_PAYLOAD - len(padded)))
+        target_sys = self._pi_sysid or self._fc_sysid or 1
         return self._mav_tx.tunnel_encode(
-            1,
+            target_sys,
             rc.COMP_PI_BRIDGE,
             rc.TUNNEL_PAYLOAD_TYPE,
             len(payload),
