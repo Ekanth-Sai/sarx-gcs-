@@ -52,22 +52,34 @@ class TestPipelineFixes(unittest.TestCase):
     def test_mavlink_get_telemetry_at_closest_timestamp(self):
         reader = PixhawkMavlinkReader(mock_if_missing=True)
         t1 = Telemetry(timestamp=100.0, latitude=17.0, longitude=78.0, altitude_agl=20.0, yaw_deg=10.0, pitch_deg=0.0, roll_deg=0.0)
-        t2 = Telemetry(timestamp=100.5, latitude=17.0, longitude=78.0, altitude_agl=20.0, yaw_deg=25.0, pitch_deg=0.0, roll_deg=0.0)
-        t3 = Telemetry(timestamp=101.0, latitude=17.0, longitude=78.0, altitude_agl=20.0, yaw_deg=40.0, pitch_deg=0.0, roll_deg=0.0)
+        t2 = Telemetry(timestamp=100.5, latitude=17.1, longitude=78.1, altitude_agl=22.0, yaw_deg=25.0, pitch_deg=2.0, roll_deg=-2.0)
+        t3 = Telemetry(timestamp=101.0, latitude=17.2, longitude=78.2, altitude_agl=24.0, yaw_deg=40.0, pitch_deg=4.0, roll_deg=-4.0)
         reader._telemetry_history.extend([t1, t2, t3])
         reader._latest_telemetry = t3
 
         matched = reader.get_telemetry_at(100.48)
         self.assertIsNotNone(matched)
-        self.assertEqual(matched.yaw_deg, 25.0)
+        # alpha = 0.48 / 0.50 = 0.96 -> yaw = 10 + 0.96 * 15 = 24.4
+        self.assertAlmostEqual(matched.yaw_deg, 24.4, places=4)
+        self.assertAlmostEqual(matched.latitude, 17.0 + 0.96 * 0.1, places=6)
+        self.assertAlmostEqual(matched.altitude_agl, 20.0 + 0.96 * 2.0, places=4)
+
+        # Verify 0/360 degree wrap-around interpolation
+        w1 = Telemetry(timestamp=200.0, latitude=17.0, longitude=78.0, altitude_agl=20.0, yaw_deg=350.0, pitch_deg=0.0, roll_deg=0.0)
+        w2 = Telemetry(timestamp=201.0, latitude=17.0, longitude=78.0, altitude_agl=20.0, yaw_deg=10.0, pitch_deg=0.0, roll_deg=0.0)
+        reader._telemetry_history.clear()
+        reader._telemetry_history.extend([w1, w2])
+        wrapped = reader.get_telemetry_at(200.5)
+        self.assertIsNotNone(wrapped)
+        self.assertAlmostEqual(wrapped.yaw_deg, 0.0, places=4)
 
     def test_scout_config_imx219_defaults(self):
         cfg = load_yaml_config("config/scout_config.yaml")
         self.assertEqual(cfg["camera"]["width"], 1280)
         self.assertEqual(cfg["camera"]["height"], 720)
-        self.assertEqual(cfg["detection"]["target_fps"], 5.5)
+        self.assertEqual(cfg["detection"]["target_fps"], 6)
         self.assertAlmostEqual(cfg["camera"]["hfov_deg"], 94.4)
-        self.assertEqual(cfg["camera"]["shutter_us"], 0)
+        self.assertEqual(cfg["camera"]["shutter_us"], 2000)
         self.assertEqual(cfg["camera"]["exposure_mode"], "sport")
         self.assertEqual(cfg["camera"]["analogue_gain"], 0.0)
         self.assertTrue(cfg["camera"]["invert_vertical"])
@@ -75,6 +87,7 @@ class TestPipelineFixes(unittest.TestCase):
         self.assertEqual(cfg["output"]["video_extension"], ".mp4")
         self.assertEqual(cfg["output"]["video_codec"], "mp4v")
         self.assertEqual(cfg["geotagging"]["min_grazing_angle_deg"], 45.0)
+        self.assertEqual(cfg["geotagging"]["anchor_mode"], "bottom_center")
 
     def test_fixed_shutter_sets_analogue_gain(self):
         cam = ThreadedCamera.__new__(ThreadedCamera)

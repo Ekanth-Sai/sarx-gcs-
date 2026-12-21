@@ -122,6 +122,7 @@ class PiScoutPipeline:
         self.exposure_mode = str(cam.get("exposure_mode", "sport"))
         self.analogue_gain = float(cam.get("analogue_gain", 0.0))
         self.invert_vertical = bool(cam.get("invert_vertical", False))
+        self.capture_latency_s = max(0.0, float(cam.get("capture_latency_s", 0.04)))
 
         # Detection settings
         det = cfg.get("detection", {})
@@ -580,8 +581,8 @@ class PiScoutPipeline:
                     timestamp = f_time - t_start
                     frame_timestamp_utc = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
-                    # 2. Fetch Pixhawk Telemetry synced to frame capture timestamp
-                    telem = self.mavlink.get_telemetry_at(f_time)
+                    # 2. Fetch Pixhawk Telemetry synced to frame capture timestamp (compensating capture latency)
+                    telem = self.mavlink.get_telemetry_at(f_time - self.capture_latency_s)
                     if telem is None:
                         telem = Telemetry(
                             timestamp=timestamp,

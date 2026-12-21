@@ -30,8 +30,8 @@ connection:
 
   # Requested MAVLink stream rates (Hz) via MAV_CMD_SET_MESSAGE_INTERVAL
   stream_rates_hz:
-    attitude: 20
-    global_position_int: 10
+    attitude: 50
+    global_position_int: 20
     gps_raw_int: 5
   
   # Fallback to simulated telemetry if no flight controller is physically connected (bench testing)
@@ -73,16 +73,19 @@ camera:
   hfov_deg: 94.4
 
   # Optional YAML calibration file containing K (3x3 camera matrix) and D (distortion coeffs)
-  calibration_file: null
+  calibration_file: "camera_calibration.yaml"
+  
 
   # IMX219 exposure / shutter speed settings (reduces motion blur on moving drone)
-  # shutter_us: 0 = auto-exposure (recommended: uses exposure_mode "sport" so indoor/outdoor both expose properly)
+  # shutter_us: 0 = auto-exposure (uses exposure_mode "sport")
   #             >0 = fixed shutter in microseconds (e.g. 2000 = 1/500s); pair with analogue_gain if too dark
-  shutter_us: 0
+  shutter_us: 2000
   # exposure_mode: used when shutter_us == 0 ("sport" / "short" prioritizes fast shutter with auto-gain)
   exposure_mode: "sport"
   # analogue_gain: used only when shutter_us > 0 (0.0 = auto-default 4.0x gain for fixed shutter, 1.0-16.0 manual)
   analogue_gain: 0.0
+  # Estimated camera capture + transfer latency in seconds subtracted from frame timestamp for telemetry sync
+  capture_latency_s: 0.04
 
   # Flip video vertically (true = camera is mounted upside down / vertically inverted)
   invert_vertical: true
@@ -128,12 +131,18 @@ geotagging:
   min_grazing_angle_by_tilt:
     -90: 45.0
     -60: 30.0
-    -30: 25.0
-    
-
+    -30: 25.0      
+  
+  #Δd≈ h⋅Δθ / sin^2(θg) 
+  
+	​
   # Skip geotagging updates when drone is banking/pitching steeply during turns
-  max_bank_deg: 20.0
-  max_pitch_deg: 25.0
+  max_bank_deg: 10.0
+  max_pitch_deg: 12.0
+
+  # Optional center-circle gating for higher precision (false = use full FOV)
+  center_only: false
+  center_circle_ratio: 0.35
 
   # Bounding box anchor point for ground raycasting:
   #   "bottom_center" = feet/legs (enforced default; eliminates height-parallax bias)

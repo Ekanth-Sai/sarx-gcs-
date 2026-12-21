@@ -565,23 +565,72 @@ class PixhawkMavlinkReader(BaseTelemetryReader):
                 return self._build_snapshot(time.time())
             return self._latest_telemetry
 
+    @staticmethod
+    def _lerp_angle_deg(a_deg: float, b_deg: float, alpha: float) -> float:
+        """Shortest-path linear interpolation for heading angles in [0, 360)."""
+        diff = (b_deg - a_deg + 180.0) % 360.0 - 180.0
+        return (a_deg + alpha * diff) % 360.0
+
     def get_telemetry_at(self, target_timestamp: float) -> Optional[Telemetry]:
-        """Returns the telemetry sample closest in time to target_timestamp, or stale-gated default."""
+        """Returns telemetry linearly interpolated to target_timestamp, or stale-gated default."""
         with self._lock:
             if not self._telemetry_history:
                 if self.is_connected or self._position_time is not None or self._attitude_time is not None:
                     return self._build_snapshot(target_timestamp)
                 return self._latest_telemetry
-            closest = min(
-                self._telemetry_history,
-                key=lambda t: abs(t.timestamp - target_timestamp),
-            )
+
+            history = sorted(self._telemetry_history, key=lambda t: t.timestamp)
+            closest = min(history, key=lambda t: abs(t.timestamp - target_timestamp))
             # If the closest buffered sample is older than stale_timeout_s, return a fresh-gated snapshot
             if abs(time.time() - closest.timestamp) > self.stale_timeout_s and (
                 self._position_time is not None or self._attitude_time is not None
             ):
                 return self._build_snapshot(target_timestamp)
-            return closest
+
+            if target_timestamp <= history[0].timestamp:
+                return history[0]
+            if target_timestamp >= history[-1].timestamp:
+                return history[-1]
+
+            # Find bracketing samples (before <= target_timestamp <= after)
+            before = history[0]
+            after = history[-1]
+            for i in range(len(history) - 1):
+                if history[i].timestamp <= target_timestamp <= history[i + 1].timestamp:
+                    before = history[i]
+                    after = history[i + 1]
+                    break
+
+            dt = after.timestamp - before.timestamp
+            if dt <= 1e-6:
+                return before
+
+            alpha = (target_timestamp - before.timestamp) / dt
+            ref = before if alpha < 0.5 else after
+
+            def _lerp_opt(v1: Optional[float], v2: Optional[float]) -> Optional[float]:
+                if v1 is not None and v2 is not None:
+                    return v1 + alpha * (v2 - v1)
+                return v1 if alpha < 0.5 else v2
+
+            return Telemetry(
+                timestamp=target_timestamp,
+                latitude=before.latitude + alpha * (after.latitude - before.latitude),
+                longitude=before.longitude + alpha * (after.longitude - before.longitude),
+                altitude_agl=before.altitude_agl + alpha * (after.altitude_agl - before.altitude_agl),
+                yaw_deg=self._lerp_angle_deg(before.yaw_deg, after.yaw_deg, alpha),
+                pitch_deg=before.pitch_deg + alpha * (after.pitch_deg - before.pitch_deg),
+                roll_deg=before.roll_deg + alpha * (after.roll_deg - before.roll_deg),
+                altitude_msl=_lerp_opt(before.altitude_msl, after.altitude_msl),
+                ground_speed=_lerp_opt(before.ground_speed, after.ground_speed),
+                using_defaults=before.using_defaults or after.using_defaults,
+                altitude_source=ref.altitude_source,
+                gps_fix_type=ref.gps_fix_type,
+                gps_satellites=ref.gps_satellites,
+                gps_hdop=ref.gps_hdop,
+                gps_timestamp_utc=ref.gps_timestamp_utc,
+                attitude_timestamp_utc=ref.attitude_timestamp_utc,
+            )
 
     def get_telemetry_for_frame(self, frame_idx: int, timestamp: float) -> Optional[Telemetry]:
         telem = self.get_latest_telemetry()

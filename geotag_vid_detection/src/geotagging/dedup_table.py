@@ -146,7 +146,7 @@ class GlobalSurvivorTable:
                 last_detected_ts=timestamp,
                 detection_count=1,
                 active_track_ids=[track_id] if track_id is not None else [],
-                observations=[(geotag.latitude, geotag.longitude, geotag.confidence)],
+                observations=[(geotag.latitude, geotag.longitude, max(0.01, float(geotag.confidence)**2))],
                 using_defaults=using_defaults,
                 image_timestamp_utc=image_timestamp_utc,
                 gps_timestamp_utc=telemetry.gps_timestamp_utc if telemetry else None,
