@@ -7,24 +7,32 @@ Filters strictly for class 0 ('person') and records per-frame inference_ms.
 
 import os
 import time
-from typing import List, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 import cv2
 import numpy as np
 
 from ..core.types import BoundingBox, Detection
 from .base import BaseDetector
 
+# Human class names recognized automatically from model metadata.yaml
+HUMAN_CLASS_NAMES = {"person", "pedestrian", "people", "human"}
+
 
 class NcnnPersonDetector(BaseDetector):
-    """Lightweight YOLO NCNN detector using native ncnn Python bindings."""
+    """Lightweight YOLO NCNN detector using native ncnn Python bindings.
+
+    Automatically reads metadata.yaml class names so both COCO ('person') and
+    VisDrone ('pedestrian', 'people') models work out of the box.
+    """
 
     def __init__(
         self,
-        model_path: str = "models/yolo26n_ncnn_model",
+        model_path: str = "models/visdrone_yolo11n_640_ncnn_model",
         confidence_threshold: float = 0.25,
         nms_threshold: float = 0.45,
         imgsz: int = 640,
         num_threads: int = 4,
+        target_class_ids: Optional[Sequence[int]] = None,
     ):
         if not 0.0 <= confidence_threshold <= 1.0:
             raise ValueError("confidence_threshold must be between 0 and 1")
@@ -65,6 +73,40 @@ class NcnnPersonDetector(BaseDetector):
             raise RuntimeError(f"Failed to load NCNN param: {param_path}")
         if self.net.load_model(bin_path) != 0:
             raise RuntimeError(f"Failed to load NCNN model: {bin_path}")
+
+        self.class_names: Dict[int, str] = self._load_metadata_names(resolved)
+        if target_class_ids is not None:
+            self.target_class_ids = sorted({int(c) for c in target_class_ids})
+        elif self.class_names:
+            matched = sorted(
+                cid for cid, cname in self.class_names.items()
+                if str(cname).strip().lower() in HUMAN_CLASS_NAMES
+            )
+            self.target_class_ids = matched if matched else [0]
+        else:
+            self.target_class_ids = [0]
+
+        active_labels = {cid: self.class_names.get(cid, str(cid)) for cid in self.target_class_ids}
+        print(f"[NCNN] Loaded {os.path.basename(resolved)} | human classes: {active_labels}")
+
+    @staticmethod
+    def _load_metadata_names(model_dir: str) -> Dict[int, str]:
+        meta_path = os.path.join(model_dir, "metadata.yaml")
+        if not os.path.isfile(meta_path):
+            return {}
+        try:
+            import yaml
+
+            with open(meta_path, "r", encoding="utf-8") as f:
+                meta = yaml.safe_load(f) or {}
+            raw_names = meta.get("names")
+            if isinstance(raw_names, dict):
+                return {int(k): str(v) for k, v in raw_names.items()}
+            if isinstance(raw_names, list):
+                return {i: str(v) for i, v in enumerate(raw_names)}
+        except Exception:
+            pass
+        return {}
 
     @staticmethod
     def _letterbox(
@@ -114,10 +156,18 @@ class NcnnPersonDetector(BaseDetector):
         if raw.ndim == 2 and raw.shape[1] == 6:
             return self._postprocess_end2end(raw, ratio, dw, dh, orig_w, orig_h, frame_idx, timestamp, t_start)
 
-        # Standard raw YOLO head: [84, N_anchors] -> [N_anchors, 84]
+        # Standard raw YOLO head: [4 + num_classes, N_anchors] -> [N_anchors, 4 + num_classes]
         out = raw.T if (raw.ndim == 2 and raw.shape[0] < raw.shape[1]) else raw
         boxes = out[:, :4]
-        person_scores = out[:, 4]
+        valid_cids = [4 + cid for cid in self.target_class_ids if (4 + cid) < out.shape[1]]
+        if not valid_cids:
+            self.last_inference_ms = (time.monotonic() - t_start) * 1000.0
+            return []
+        if len(valid_cids) == 1:
+            person_scores = out[:, valid_cids[0]]
+        else:
+            # Collapse multiple human classes (e.g. VisDrone pedestrian + people) via max score per anchor
+            person_scores = np.max(out[:, valid_cids], axis=1)
 
         mask = person_scores >= self.confidence_threshold
         if not np.any(mask):
@@ -182,7 +232,10 @@ class NcnnPersonDetector(BaseDetector):
         timestamp: float,
         t_start: float,
     ) -> List[Detection]:
-        mask = (preds[:, 4] >= self.confidence_threshold) & (preds[:, 5].astype(int) == 0)
+        target_set = set(self.target_class_ids)
+        cls_ids = preds[:, 5].astype(int)
+        cls_mask = np.isin(cls_ids, list(target_set))
+        mask = (preds[:, 4] >= self.confidence_threshold) & cls_mask
         if not np.any(mask):
             self.last_inference_ms = (time.monotonic() - t_start) * 1000.0
             return []

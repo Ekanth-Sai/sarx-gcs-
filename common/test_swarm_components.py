@@ -85,10 +85,21 @@ class TestSwarmComponents(unittest.TestCase):
 
         pl_args = rc.build_flag_args(
             rc.PAYLOAD_DELIVERY_FLAG_SPEC,
-            {"--targets": "staged_targets.json", "--alt": "12", "--drop-alt": "6", "--servo-channels": "9,10"},
+            {
+                "--targets": "staged_targets.json",
+                "--alt": "12",
+                "--drop-alt": "6",
+                "--servo-channels": "9,10",
+                "--cruise-circle-m": "0.8",
+                "--drop-circle-m": "0.5",
+                "--max-tilt-deg": "9.0",
+                "--head-y-ratio": "0.5",
+            },
         )
         self.assertIn("--drop-alt", pl_args)
         self.assertIn("6.0", pl_args)
+        self.assertIn("--max-tilt-deg", pl_args)
+        self.assertIn("--cruise-circle-m", pl_args)
 
     def test_targets_receiver_reassembly(self):
         targets = [{"id": 1, "lat": 17.5195, "lon": 78.3665}, {"id": 2, "lat": 17.5198, "lon": 78.3669}]

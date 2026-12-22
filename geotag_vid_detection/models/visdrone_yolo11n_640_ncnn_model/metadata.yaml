@@ -1,0 +1,29 @@
+description: Ultralytics YOLO11n model trained on /home/saumya.saksena/projects/detection-datasets/VisDrone_YOLO/visdrone_yolo_hardlinked/data.yaml
+author: Ultralytics
+date: "2026-12-22T04:41:42.343106+05:30"
+version: "8.4.230"
+license: AGPL-3.0 License (https://ultralytics.com/license)
+docs: https://docs.ultralytics.com
+stride: 32
+task: detect
+head: Detect
+batch: 1
+imgsz:
+- 640
+- 640
+names:
+  0: pedestrian
+  1: people
+  2: bicycle
+  3: car
+  4: van
+  5: truck
+  6: tricycle
+  7: awning-tricycle
+  8: bus
+  9: motor
+  10: others
+args:
+  quantize: null
+channels: 3
+end2end: false

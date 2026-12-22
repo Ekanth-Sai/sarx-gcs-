@@ -55,8 +55,8 @@ def create_detector(cfg: Dict[str, Any]):
     """Load NCNN detector (primary) with ONNX fallback, matching pi_scout_runner.py."""
     det = cfg.get("detection", {})
     backend = str(det.get("backend", "auto")).lower()
-    model_path = resolve_path(det.get("model_path", "models/yolo26n_ncnn_model"))
-    fallback_onnx = resolve_path(det.get("fallback_onnx_path", "models/yolo26n_640.onnx"))
+    model_path = resolve_path(det.get("model_path", "models/visdrone_yolo11n_640_ncnn_model"))
+    fallback_onnx = resolve_path(det.get("fallback_onnx_path", "models/yolo11n_640.onnx"))
     conf = float(det.get("confidence_threshold", 0.25))
     nms = float(det.get("nms_threshold", 0.45))
     imgsz = int(det.get("imgsz", 640))

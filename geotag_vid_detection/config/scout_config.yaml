@@ -73,7 +73,9 @@ camera:
   hfov_deg: 94.4
 
   # Optional YAML calibration file containing K (3x3 camera matrix) and D (distortion coeffs)
-  calibration_file: "camera_calibration.yaml"
+  # Disabled while flying the 94.4 deg wide-angle lens because camera_calibration.yaml is calibrated
+  # for the 62.4 deg lens. Recalibrate at 1280x720 and restore the filename here when ready.
+  calibration_file: null
   
 
   # IMX219 exposure / shutter speed settings (reduces motion blur on moving drone)
@@ -95,10 +97,10 @@ detection:
   backend: "auto"
 
   # Primary NCNN model directory (exported via tools/export_ncnn.py)
-  model_path: "models/yolo26n_ncnn_model"
+  model_path: "models/visdrone_yolo11n_640_ncnn_model"
 
   # Fallback ONNX model when NCNN model/runtime is unavailable
-  fallback_onnx_path: "models/yolo26n_640.onnx"
+  fallback_onnx_path: "models/yolo11n_640.onnx"
 
   # Square inference input size (multiple of 32; 640 for higher Pi FPS, 1280 for distant targets)
   imgsz: 640
@@ -134,8 +136,7 @@ geotagging:
     -30: 25.0      
   
   #Δd≈ h⋅Δθ / sin^2(θg) 
-  
-	​
+
   # Skip geotagging updates when drone is banking/pitching steeply during turns
   max_bank_deg: 10.0
   max_pitch_deg: 12.0

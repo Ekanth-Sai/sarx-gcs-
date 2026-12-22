@@ -351,7 +351,7 @@ SCOUT_SCRIPTS = (
 DEFAULT_SCOUT_SCRIPT = "pi_scout_runner.py"
 
 SCOUT_FLAG_SPEC = [
-    ("--model", "str", True, "models/yolo26n_ncnn_model", "YOLO model path"),
+    ("--model", "str", True, "models/visdrone_yolo11n_640_ncnn_model", "YOLO model path"),
     ("--fps", "float", True, "6", "Target detection FPS"),
     ("--conf", "float", False, "0.25", "Confidence threshold"),
     ("--imgsz", "int", False, "640", "Inference image size"),
@@ -374,7 +374,7 @@ SCOUT_FLAG_SPEC = [
 ]
 
 SCOUT_DIRECT_FLAG_SPEC = [
-    ("--model", "str", True, "models/yolo26n_ncnn_model", "YOLO model path"),
+    ("--model", "str", True, "models/visdrone_yolo11n_640_ncnn_model", "YOLO model path"),
     ("--fps", "float", True, "6", "Target detection FPS"),
     ("--conf", "float", False, "0.25", "Confidence threshold"),
     ("--imgsz", "int", False, "640", "Inference image size"),
@@ -400,7 +400,7 @@ SCOUT_DIRECT_FLAG_SPEC = [
 ]
 
 DELIVERY_VISION_FLAG_SPEC = [
-    ("--model", "str", True, "models/yolo26n_ncnn_model", "YOLO model path"),
+    ("--model", "str", True, "models/visdrone_yolo11n_640_ncnn_model", "YOLO model path"),
     ("--fps", "float", True, "6", "Target detection FPS"),
     ("--conf", "float", False, "0.25", "Confidence threshold"),
     ("--imgsz", "int", False, "640", "Inference image size"),
@@ -516,7 +516,7 @@ PAYLOAD_DELIVERY_FLAG_SPEC = [
     ("--alt", "float", True, "12.0", "Cruise transit altitude (m)"),
     ("--drop-alt", "float", True, "6.0", "Payload drop altitude (m, 0=same as --alt)"),
     ("--delay", "int", True, "10", "Countdown timer before launch (s)"),
-    ("--vision-port", "int", True, "14560", "pi_scout_runner UDP control port"),
+    ("--vision-port", "int", True, "14560", "Delivery vision UDP control port"),
     ("--dry-run", "bool", False, "1", "Dry-run: check targets, vision & servos only"),
     ("--servo-channels", "str", True, "9,10,11,12,13", "Servo channels in drop order"),
     ("--ignore-servos", "str", False, "", "Comma-separated servos to ignore"),
@@ -526,11 +526,32 @@ PAYLOAD_DELIVERY_FLAG_SPEC = [
     ("--servo-reclose", "bool", False, "1", "Re-close servo after drop hold"),
     ("--no-servo-init-close", "bool", False, "1", "Skip closing active servos before arming"),
     ("--dry-run-dwell", "float", False, "1.5", "Dwell per dry-run servo step (s)"),
-    ("--center-tol", "float", False, "0.12", "Normalized center tolerance (0..1)"),
-    ("--head-y-ratio", "float", False, "0.35", "BBox Y anchor for head (0=top, 0.5=center)"),
-    ("--center-frames", "int", False, "3", "Consecutive centered frames required"),
-    ("--center-gain", "float", False, "1.2", "Centering velocity P-gain (m/s)"),
-    ("--max-center-speed", "float", False, "0.8", "Max centering horizontal speed (m/s)"),
+    ("--cruise-circle-m", "float", True, "0.8", "Horizontal drop-circle radius at cruise alt (m)"),
+    ("--drop-circle-m", "float", True, "0.5", "Tight horizontal drop-circle radius at drop alt (m)"),
+    ("--fine-radius-m", "float", False, "1.2", "Switch to --fine-speed inside this radius (m)"),
+    ("--center-speed", "float", False, "1.0", "Approach speed during visual centering (m/s)"),
+    ("--fine-speed", "float", False, "0.5", "Slow settle & descent speed near drop circle (m/s)"),
+    ("--cruise-speed", "float", False, "0.0", "Cruise speed to restore (0=auto-read WPNAV_SPEED)"),
+    ("--max-tilt-deg", "float", True, "9.0", "Max |roll|/|pitch| allowed for drop lock (deg)"),
+    ("--max-att-rate-dps", "float", False, "10.0", "Max |rollspeed|/|pitchspeed| for drop lock (deg/s)"),
+    ("--max-att-deg", "float", False, "25.0", "Max |roll|/|pitch| for raycast updates (deg)"),
+    ("--max-settle-speed", "float", False, "0.35", "Max groundspeed for drop lock (m/s)"),
+    ("--lock-window", "int", False, "6", "Sliding window size in distinct vision frames"),
+    ("--lock-window-s", "float", False, "1.5", "Max age of qualifying lock frames (s)"),
+    ("--goto-deadband-m", "float", False, "0.15", "Resend goto only after target shifts >= this (m)"),
+    ("--head-y-ratio", "float", True, "0.5", "BBox Y anchor for head (0=top, 0.5=center)"),
+    ("--center-frames", "int", True, "3", "Valid locked frames required within window"),
+    ("--smooth-window", "int", False, "5", "Median filter window for head GPS"),
+    ("--outlier-jump-m", "float", False, "4.0", "Single-frame GPS jump rejection threshold (m)"),
+    ("--recenter-timeout", "float", False, "10.0", "Max seconds for final drop-alt re-lock"),
+    ("--hfov", "float", False, "94.4", "Override camera HFOV (deg; disables calibration file)"),
+    ("--no-calibration", "bool", False, "1", "Ignore calibration YAML and use pinhole HFOV"),
+    ("--no-rangefinder", "bool", False, "1", "Disable DISTANCE_SENSOR AGL (force EKF rel_alt)"),
+    ("--allow-no-attitude", "bool", False, "1", "Allow flight even if ATTITUDE stream is missing"),
+    ("--cam-offset-x-m", "float", False, "0.0", "Camera X offset in body FRD frame (+fwd, m)"),
+    ("--cam-offset-y-m", "float", False, "0.0", "Camera Y offset in body FRD frame (+right, m)"),
+    ("--bay-offset-x-m", "float", False, "0.0", "Payload bay X offset in body FRD frame (+fwd, m)"),
+    ("--bay-offset-y-m", "float", False, "0.0", "Payload bay Y offset in body FRD frame (+right, m)"),
     ("--cam-yaw-deg", "float", False, "0.0", "Camera rotation relative to drone nose (deg)"),
     ("--search-wait", "float", False, "4.0", "Seconds to wait for person detection at target"),
     ("--center-timeout", "float", False, "20.0", "Max seconds for visual centering"),
