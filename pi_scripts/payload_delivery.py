@@ -500,11 +500,17 @@ class SlidingWindowLockGate:
         has_det: bool,
         in_circle: bool,
         conditions_ok: bool,
+        far_outside: bool = True,
     ) -> Tuple[bool, int]:
-        """Record a vision observation; returns (locked, valid_count_in_window)."""
+        """Record a vision observation; returns (locked, valid_count_in_window).
+
+        When far_outside is True and a fresh detection is outside the circle,
+        the history is cleared immediately. Marginal outside frames (far_outside=False)
+        are recorded as False so a single noisy edge frame does not erase progress.
+        """
         if frame_seq > 0 and frame_seq != self._last_seq:
             self._last_seq = frame_seq
-            if has_det and not in_circle:
+            if has_det and not in_circle and far_outside:
                 self._history.clear()
                 return False, 0
             valid = bool(has_det and in_circle and conditions_ok)
@@ -636,27 +642,69 @@ def load_targets(targets_path: Optional[str], kml_path: Optional[str], default_a
     return targets
 
 
-class SpeedController:
-    """Rate-limited helper to change ArduPilot GUIDED groundspeed cleanly by tier."""
+def resolve_cruise_circle_m(cruise_circle_arg: float, alt_m: float) -> float:
+    """Return explicit cruise circle radius, or auto-scale with altitude when <= 0."""
+    if cruise_circle_arg > 0.0:
+        return float(cruise_circle_arg)
+    return round(max(0.8, 0.08 * max(0.0, float(alt_m))), 2)
 
-    def __init__(self, mav: MavClient, outer_speed: float, fine_speed: float, cruise_speed: Optional[float]):
+
+class SpeedController:
+    """Rate-limited helper with hysteresis to change ArduPilot GUIDED groundspeed by tier."""
+
+    def __init__(
+        self,
+        mav: MavClient,
+        outer_speed: float,
+        fine_speed: float,
+        cruise_speed: Optional[float],
+        hysteresis_m: float = 0.5,
+        min_switch_s: float = 1.0,
+    ):
         self.mav = mav
         self.outer_speed = max(0.1, float(outer_speed))
         self.fine_speed = max(0.1, float(fine_speed))
         self.cruise_speed = cruise_speed if (cruise_speed is not None and cruise_speed > 0.0) else None
+        self.hysteresis_m = max(0.0, float(hysteresis_m))
+        self.min_switch_s = max(0.0, float(min_switch_s))
         self._active_tier: Optional[str] = None
+        self._last_switch_ts: float = 0.0
 
-    def set_tier(self, tier: str) -> None:
+    def set_tier(self, tier: str, now_mono: Optional[float] = None) -> None:
         if tier == self._active_tier:
             return
+        now = time.monotonic() if now_mono is None else float(now_mono)
         if tier == "outer":
             self.mav.set_speed(self.outer_speed)
             self._active_tier = tier
+            self._last_switch_ts = now
             print(f"[speed] Approach speed -> {self.outer_speed:.2f} m/s")
         elif tier == "fine":
             self.mav.set_speed(self.fine_speed)
             self._active_tier = tier
+            self._last_switch_ts = now
             print(f"[speed] Fine-center speed -> {self.fine_speed:.2f} m/s")
+
+    def update_for_distance(
+        self,
+        dist_m: Optional[float],
+        fine_radius_m: float,
+        now_mono: Optional[float] = None,
+    ) -> None:
+        """Select 'outer' or 'fine' tier with hysteresis and cooldown; hold tier when dist_m is None."""
+        if dist_m is None:
+            return
+        now = time.monotonic() if now_mono is None else float(now_mono)
+        if self._active_tier not in ("outer", "fine"):
+            desired = "fine" if dist_m <= fine_radius_m else "outer"
+            self.set_tier(desired, now_mono=now)
+            return
+        if (now - self._last_switch_ts) < self.min_switch_s:
+            return
+        if self._active_tier == "outer" and dist_m <= fine_radius_m:
+            self.set_tier("fine", now_mono=now)
+        elif self._active_tier == "fine" and dist_m > (fine_radius_m + self.hysteresis_m):
+            self.set_tier("outer", now_mono=now)
 
     def restore_cruise(self) -> None:
         if self._active_tier == "cruise":
@@ -665,6 +713,7 @@ class SpeedController:
             self.mav.set_speed(self.cruise_speed)
             print(f"[speed] Restored cruise speed -> {self.cruise_speed:.2f} m/s")
         self._active_tier = "cruise"
+        self._last_switch_ts = 0.0
 
 
 def _send_live_overlay(
@@ -760,6 +809,13 @@ def center_on_head(
     rs_ema = 0.0
     ps_ema = 0.0
     ema_init = False
+    effective_fine_radius_m = max(float(args.fine_radius_m), float(circle_radius_m) + 0.3)
+    clear_radius_m = max(float(circle_radius_m) * float(args.lock_clear_ratio), float(circle_radius_m) + 0.25)
+    polls = 0
+    fresh_polls = 0
+    in_circle_polls = 0
+    best_r_m: Optional[float] = None
+    last_blockers = "none"
 
     while True:
         tlm = mav.snapshot()
@@ -769,11 +825,22 @@ def center_on_head(
 
         elapsed = time.time() - start_ts
         if elapsed > timeout_s:
+            fresh_pct = (100.0 * fresh_polls / polls) if polls > 0 else 0.0
+            best_txt = f"{best_r_m:.2f}m" if best_r_m is not None else "n/a"
+            print(
+                f"[{phase.lower()}] Timeout after {elapsed:.1f}s: "
+                f"fresh={fresh_polls}/{polls} ({fresh_pct:.0f}%) | "
+                f"in_circle={in_circle_polls} | best_r={best_txt} (circle<={circle_radius_m:.2f}m) | "
+                f"last={last_blockers}"
+            )
             return True, False, guided_lost, estimator.lat or hold_lat, estimator.lon or hold_lon
 
         dets, det_age, fseq = vision.poll_detections()
         now_mono = time.monotonic()
         fresh = bool(dets) and (det_age is None or det_age <= 0.7)
+        polls += 1
+        if fresh:
+            fresh_polls += 1
 
         yaw_fallback = tlm.yaw_deg if tlm.yaw_deg is not None else (tlm.hdg_deg if tlm.hdg_deg is not None else 0.0)
         capture_mono = now_mono - (float(det_age) if det_age is not None else 0.0) - capture_latency_s
@@ -858,17 +925,22 @@ def center_on_head(
             gps_dist_m = haversine_m(tlm.lat, tlm.lon, hold_lat, hold_lon) if tlm.lat != 0.0 else 0.0
 
         dist_m = est["dist_m"] if est is not None else (gps_dist_m if estimator.has_estimate else None)
+        if est is not None:
+            if best_r_m is None or est["dist_m"] < best_r_m:
+                best_r_m = est["dist_m"]
 
-        if dist_m is not None and dist_m <= args.fine_radius_m:
-            speed_ctrl.set_tier("fine")
-        else:
-            speed_ctrl.set_tier("outer")
+        # Hold speed tier during brief detection dropouts once a head estimate exists
+        tier_dist_m = est["dist_m"] if est is not None else (None if estimator.has_estimate else gps_dist_m)
+        speed_ctrl.update_for_distance(tier_dist_m, effective_fine_radius_m, now_mono=now_mono)
 
         if goto_gate.should_send(cmd_lat, cmd_lon, alt_m, now_mono):
             mav.goto(cmd_lat, cmd_lon, alt_m)
             goto_gate.record_sent(cmd_lat, cmd_lon, alt_m, now_mono)
 
         in_circle = est is not None and est["dist_m"] <= circle_radius_m
+        if in_circle:
+            in_circle_polls += 1
+        far_outside = est is not None and est["dist_m"] > clear_radius_m
         conditions_ok = level_ok and rate_ok and settled_ok
         locked_done, valid_count = lock_gate.record(
             frame_seq=fseq,
@@ -876,9 +948,11 @@ def center_on_head(
             has_det=(est is not None),
             in_circle=in_circle,
             conditions_ok=conditions_ok,
+            far_outside=far_outside,
         )
         locked_now = in_circle and conditions_ok
         if locked_now:
+            last_blockers = "locked"
             if time.time() - last_log >= 0.6:
                 last_log = time.time()
                 print(
@@ -895,16 +969,9 @@ def center_on_head(
                     cam_offset_xy_m=cam_off, bay_offset_xy_m=bay_off,
                 )
                 return True, True, guided_lost, cmd_lat, cmd_lon
-        elif time.time() - last_log >= 1.0:
-            last_log = time.time()
+        else:
             if est is None:
-                status = "no fresh target" if not fresh else "tilt too high for raycast"
-                print(
-                    f"[{phase.lower()}] Holding ({elapsed:.1f}/{timeout_s:.1f}s): {status} "
-                    f"(win={valid_count}/{args.center_frames}) [{alt_src}] | "
-                    f"est={'yes' if estimator.has_estimate else 'no'} "
-                    f"R={tlm.roll_deg:+.1f} P={tlm.pitch_deg:+.1f}"
-                )
+                last_blockers = "no fresh target" if not fresh else "tilt too high for raycast"
             else:
                 gates = []
                 if not in_circle:
@@ -915,10 +982,21 @@ def center_on_head(
                     gates.append(f"rate({rs_ema:.1f},{ps_ema:.1f}dps)")
                 if not settled_ok:
                     gates.append(f"gs={tlm.groundspeed_ms:.2f}m/s")
-                print(
-                    f"[{phase.lower()}] Moving to head ({est['north_m']:+.2f}N, {est['east_m']:+.2f}E) "
-                    f"[{alt_src}] win={valid_count}/{args.center_frames} | wait: {', '.join(gates)}"
-                )
+                last_blockers = ", ".join(gates)
+            if time.time() - last_log >= 1.0:
+                last_log = time.time()
+                if est is None:
+                    print(
+                        f"[{phase.lower()}] Holding ({elapsed:.1f}/{timeout_s:.1f}s): {last_blockers} "
+                        f"(win={valid_count}/{args.center_frames}) [{alt_src}] | "
+                        f"est={'yes' if estimator.has_estimate else 'no'} "
+                        f"R={tlm.roll_deg:+.1f} P={tlm.pitch_deg:+.1f}"
+                    )
+                else:
+                    print(
+                        f"[{phase.lower()}] Moving to head ({est['north_m']:+.2f}N, {est['east_m']:+.2f}E) "
+                        f"[{alt_src}] win={valid_count}/{args.center_frames} | wait: {last_blockers}"
+                    )
 
         _send_live_overlay(
             vision, engine, tlm.roll_deg, tlm.pitch_deg, yaw_fallback,
@@ -1019,6 +1097,8 @@ def run_mission(args: argparse.Namespace) -> int:
         land_pt = launch_pt
 
     drop_alt = args.drop_alt if args.drop_alt > 0.0 else args.alt
+    cruise_circle_m = resolve_cruise_circle_m(args.cruise_circle_m, args.alt)
+    cruise_circle_tag = "auto" if args.cruise_circle_m <= 0.0 else "manual"
 
     cam_cfg = load_scout_camera_config()
     capture_latency_s = (
@@ -1052,8 +1132,8 @@ def run_mission(args: argparse.Namespace) -> int:
         f"cal={'yes' if cam_model._calibrated else 'pinhole'}, lat={capture_latency_s*1000:.0f}ms)"
     )
     print(
-        f"  Drop Circles   : cruise<={args.cruise_circle_m:.2f}m | drop<={args.drop_circle_m:.2f}m | "
-        f"fine<={args.fine_radius_m:.2f}m"
+        f"  Drop Circles   : cruise<={cruise_circle_m:.2f}m ({cruise_circle_tag}) | drop<={args.drop_circle_m:.2f}m | "
+        f"fine<={args.fine_radius_m:.2f}m (hyst={args.fine_hysteresis_m:.2f}m)"
     )
     print(
         f"  Center Speeds  : outer={args.center_speed:.2f}m/s | fine={args.fine_speed:.2f}m/s | "
@@ -1329,6 +1409,8 @@ def run_mission(args: argparse.Namespace) -> int:
                 outer_speed=args.center_speed,
                 fine_speed=args.fine_speed,
                 cruise_speed=cruise_speed_mps,
+                hysteresis_m=args.fine_hysteresis_m,
+                min_switch_s=args.speed_switch_cooldown_s,
             )
             estimator = RobustTargetEstimator(
                 window=args.smooth_window,
@@ -1339,7 +1421,7 @@ def run_mission(args: argparse.Namespace) -> int:
                 # Slow, attitude-compensated visual centering over person's head at cruise alt
                 print(
                     f"[center] Arrived at Target #{tid} -> attitude-compensated head centering "
-                    f"(circle<={args.cruise_circle_m:.2f}m)..."
+                    f"(circle<={cruise_circle_m:.2f}m)..."
                 )
                 ok, centered, guided_lost, est_lat, est_lon = center_on_head(
                     mav=mav,
@@ -1350,7 +1432,7 @@ def run_mission(args: argparse.Namespace) -> int:
                     hold_lat=t_lat,
                     hold_lon=t_lon,
                     alt_m=args.alt,
-                    circle_radius_m=args.cruise_circle_m,
+                    circle_radius_m=cruise_circle_m,
                     capture_latency_s=capture_latency_s,
                     args=args,
                     guided_lost=guided_lost,
@@ -1576,18 +1658,21 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--no-servo-init-close", action="store_true", help="Skip closing servos before arming")
     p.add_argument("--dry-run-dwell", type=float, default=1.5, help="Dwell per dry-run servo step (s)")
     p.add_argument("--center-tol", type=float, default=0.12, help="Legacy normalized tolerance (unused in metric mode)")
-    p.add_argument("--cruise-circle-m", type=float, default=0.8, help="Metric drop-circle radius at cruise alt (m)")
+    p.add_argument("--cruise-circle-m", type=float, default=0.0, help="Cruise-alt drop circle radius in m (0=auto max(0.8, 0.08*alt))")
     p.add_argument("--drop-circle-m", type=float, default=0.5, help="Metric drop-circle radius at drop alt (m)")
     p.add_argument("--fine-radius-m", type=float, default=1.2, help="Switch to --fine-speed inside this distance (m)")
+    p.add_argument("--fine-hysteresis-m", type=float, default=0.5, help="Extra margin before leaving --fine-speed (m)")
+    p.add_argument("--speed-switch-cooldown-s", type=float, default=1.0, help="Min seconds between speed tier changes")
     p.add_argument("--center-speed", type=float, default=1.0, help="Approach speed during visual centering (m/s)")
     p.add_argument("--fine-speed", type=float, default=0.5, help="Slow settle speed near drop circle (m/s)")
     p.add_argument("--cruise-speed", type=float, default=0.0, help="Cruise speed to restore (0=auto-read WPNAV_SPEED)")
     p.add_argument("--max-tilt-deg", type=float, default=9.0, help="Max |roll|/|pitch| angle allowed for drop lock (deg)")
-    p.add_argument("--max-att-rate-dps", type=float, default=10.0, help="Max |rollspeed|/|pitchspeed| allowed for drop lock (deg/s; 0=off)")
+    p.add_argument("--max-att-rate-dps", type=float, default=20.0, help="Max |rollspeed|/|pitchspeed| allowed for drop lock (deg/s; 0=off)")
     p.add_argument("--max-att-deg", type=float, default=25.0, help="Max roll/pitch angle allowed for raycast update (deg)")
-    p.add_argument("--max-settle-speed", type=float, default=0.35, help="Max groundspeed allowed for drop lock (m/s)")
-    p.add_argument("--lock-window", type=int, default=6, help="Sliding window size in distinct vision frames")
-    p.add_argument("--lock-window-s", type=float, default=1.5, help="Max age of qualifying frames in lock window (s)")
+    p.add_argument("--max-settle-speed", type=float, default=0.65, help="Max groundspeed allowed for drop lock (m/s)")
+    p.add_argument("--lock-window", type=int, default=12, help="Sliding window size in distinct vision frames")
+    p.add_argument("--lock-window-s", type=float, default=2.5, help="Max age of qualifying frames in lock window (s)")
+    p.add_argument("--lock-clear-ratio", type=float, default=1.5, help="Clear lock window only when r > ratio * circle")
     p.add_argument("--goto-deadband-m", type=float, default=0.15, help="Resend goto only when target shifts >= this (m)")
     p.add_argument("--goto-refresh-s", type=float, default=0.5, help="Periodic goto keepalive interval (s)")
     p.add_argument("--no-rangefinder", action="store_true", help="Disable DISTANCE_SENSOR AGL (force EKF relative_alt)")
@@ -1610,7 +1695,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--max-center-speed", type=float, default=0.8, help="Legacy max velocity speed (kept for compat)")
     p.add_argument("--cam-yaw-deg", type=float, default=0.0, help="Camera rotation relative to drone nose (deg)")
     p.add_argument("--search-wait", type=float, default=4.0, help="Min wait for detection at target (s)")
-    p.add_argument("--center-timeout", type=float, default=20.0, help="Max seconds for visual centering")
+    p.add_argument("--center-timeout", type=float, default=30.0, help="Max seconds for visual centering")
     p.add_argument("--drop-on-timeout", action="store_true", help="Drop at GPS if visual centering times out")
     p.add_argument("--min-sats", type=int, default=8, help="Min GPS satellites for prearm")
     p.add_argument("--max-hdop", type=float, default=2.0, help="Max GPS HDOP for prearm")

@@ -28,6 +28,7 @@ from payload_delivery import (  # noqa: E402
     estimate_head_ground_position,
     evaluate_lock_conditions,
     project_nadir_pixel_norm,
+    resolve_cruise_circle_m,
     select_best_detection_for_nadir,
 )
 from saketh_servo import MavClient, Telemetry, get_effective_agl_m, haversine_m  # noqa: E402
@@ -164,6 +165,45 @@ class TestPayloadCentering(unittest.TestCase):
         sc.restore_cruise()
         sc.restore_cruise()   # no duplicate send
         self.assertEqual(mav.speeds, [1.0, 0.5, 5.0])
+
+    def test_speed_controller_hysteresis_and_dropout_hold(self):
+        mav = FakeMav()
+        sc = SpeedController(
+            mav, outer_speed=1.0, fine_speed=0.5, cruise_speed=5.0,
+            hysteresis_m=0.5, min_switch_s=1.0,
+        )
+        sc.update_for_distance(2.0, fine_radius_m=1.2, now_mono=10.0)   # -> outer
+        sc.update_for_distance(None, fine_radius_m=1.2, now_mono=10.5)  # dropout -> hold outer
+        sc.update_for_distance(1.0, fine_radius_m=1.2, now_mono=10.8)   # cooldown active -> hold outer
+        sc.update_for_distance(1.0, fine_radius_m=1.2, now_mono=11.1)   # -> fine
+        sc.update_for_distance(1.4, fine_radius_m=1.2, now_mono=12.5)   # inside hysteresis (<=1.7) -> hold fine
+        sc.update_for_distance(None, fine_radius_m=1.2, now_mono=13.0)  # dropout -> hold fine
+        sc.update_for_distance(1.8, fine_radius_m=1.2, now_mono=13.5)   # > 1.7 -> outer
+        sc.restore_cruise()
+        self.assertEqual(mav.speeds, [1.0, 0.5, 1.0, 5.0])
+
+    def test_resolve_cruise_circle_m(self):
+        self.assertEqual(resolve_cruise_circle_m(0.0, 10.0), 0.8)
+        self.assertEqual(resolve_cruise_circle_m(0.0, 12.0), 0.96)
+        self.assertEqual(resolve_cruise_circle_m(0.0, 20.0), 1.6)
+        self.assertEqual(resolve_cruise_circle_m(1.25, 20.0), 1.25)
+
+    def test_sliding_window_lock_gate_marginal_outside(self):
+        gate = SlidingWindowLockGate(required_frames=3, window_frames=12, window_s=2.5)
+        self.assertEqual(gate.record(1, 10.0, has_det=True, in_circle=True, conditions_ok=True), (False, 1))
+        self.assertEqual(gate.record(2, 10.2, has_det=True, in_circle=True, conditions_ok=True), (False, 2))
+        # Marginal outside edge frame (far_outside=False) records False without clearing history
+        self.assertEqual(
+            gate.record(3, 10.4, has_det=True, in_circle=False, conditions_ok=True, far_outside=False),
+            (False, 2),
+        )
+        # Next valid frame completes the 3-frame lock
+        self.assertEqual(gate.record(4, 10.6, has_det=True, in_circle=True, conditions_ok=True), (True, 3))
+        # Far outside detection still clears immediately
+        self.assertEqual(
+            gate.record(5, 10.8, has_det=True, in_circle=False, conditions_ok=True, far_outside=True),
+            (False, 0),
+        )
 
     def test_mavclient_attitude_interpolation_yaw_wrap(self):
         # Construct minimal MavClient shell without opening a socket

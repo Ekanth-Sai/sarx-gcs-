@@ -70,12 +70,11 @@ camera:
   
   # Lens Horizontal Field of View (HFOV) in degrees (used when calibration_file is null)
   # Standard Raspberry Pi Camera v2 (IMX219) is 62.2°; wide-angle IMX219 lens is ~108.3° full-sensor, ~94.4° in cropped 1280x720 mode
-  hfov_deg: 54.95
+  hfov_deg: 62.65
 
   # Optional YAML calibration file containing K (3x3 camera matrix) and D (distortion coeffs)
-  # Disabled while flying the 94.4 deg wide-angle lens because camera_calibration.yaml is calibrated
-  # for the 62.4 deg lens. Recalibrate at 1280x720 and restore the filename here when ready.
-  calibration_ "camera_calibration.yaml"
+  # Calibrated at 1280x720 (HFOV ~62.65 deg, VFOV ~37.76 deg).
+  calibration_file: "camera_calibration.yaml"
   
 
   # IMX219 exposure / shutter speed settings (reduces motion blur on moving drone)
