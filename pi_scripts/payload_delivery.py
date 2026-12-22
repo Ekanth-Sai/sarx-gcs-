@@ -772,6 +772,20 @@ def _send_live_overlay(
     return nadir
 
 
+def _send_goto(
+    mav: MavClient,
+    lat: float,
+    lon: float,
+    alt_m: float,
+    hold_yaw_deg: Optional[float] = None,
+) -> None:
+    """Send GUIDED position target, locking heading temporarily when hold_yaw_deg is set."""
+    if hold_yaw_deg is not None:
+        mav.goto_with_yaw(lat, lon, alt_m, hold_yaw_deg)
+    else:
+        mav.goto(lat, lon, alt_m)
+
+
 def center_on_head(
     mav: MavClient,
     vision: DeliveryVisionClient,
@@ -787,8 +801,12 @@ def center_on_head(
     guided_lost: int,
     timeout_s: float,
     phase: str = "CENTER",
+    hold_yaw_deg: Optional[float] = None,
 ) -> Tuple[bool, bool, int, float, float]:
     """Attitude-compensated Earth-fixed head centering using deadbanded goto() + sliding lock gate.
+
+    When hold_yaw_deg is provided, holds that compass heading throughout centering so
+    ArduCopter does not whip the nose around small target corrections.
 
     Returns (abort_ok, centered_ok, updated_guided_lost, best_lat, best_lon).
     """
@@ -934,7 +952,7 @@ def center_on_head(
         speed_ctrl.update_for_distance(tier_dist_m, effective_fine_radius_m, now_mono=now_mono)
 
         if goto_gate.should_send(cmd_lat, cmd_lon, alt_m, now_mono):
-            mav.goto(cmd_lat, cmd_lon, alt_m)
+            _send_goto(mav, cmd_lat, cmd_lon, alt_m, hold_yaw_deg=hold_yaw_deg)
             goto_gate.record_sent(cmd_lat, cmd_lon, alt_m, now_mono)
 
         in_circle = est is not None and est["dist_m"] <= circle_radius_m
@@ -1021,8 +1039,9 @@ def hover_and_drop_servo(
     hold_s: float,
     reclose: bool,
     guided_lost: int,
+    hold_yaw_deg: Optional[float] = None,
 ) -> Tuple[bool, int, int]:
-    """Hold current centered coordinate and actuate the payload release servo."""
+    """Hold current centered coordinate (and optional heading) and actuate the payload release servo."""
     target_pwm = open_pwm if current_pwm == close_pwm else close_pwm
     action_label = "OPEN" if target_pwm == open_pwm else "CLOSE"
     print(
@@ -1038,7 +1057,7 @@ def hover_and_drop_servo(
         ok, guided_lost = check_guided_and_armed(tlm, guided_lost)
         if not ok:
             return False, guided_lost, target_pwm
-        mav.goto(lat, lon, alt_m)
+        _send_goto(mav, lat, lon, alt_m, hold_yaw_deg=hold_yaw_deg)
         time.sleep(0.1)
 
     final_pwm = target_pwm
@@ -1052,7 +1071,7 @@ def hover_and_drop_servo(
             ok, guided_lost = check_guided_and_armed(tlm, guided_lost)
             if not ok:
                 return False, guided_lost, final_pwm
-            mav.goto(lat, lon, alt_m)
+            _send_goto(mav, lat, lon, alt_m, hold_yaw_deg=hold_yaw_deg)
             time.sleep(0.1)
 
     return True, guided_lost, final_pwm
@@ -1143,6 +1162,7 @@ def run_mission(args: argparse.Namespace) -> int:
     print(
         f"  Lock & Setpoint: head_y={args.head_y_ratio:.2f} | {args.center_frames}-of-{args.lock_window} "
         f"({args.lock_window_s:.1f}s) | deadband={args.goto_deadband_m:.2f}m | "
+        f"hdg_lock={'off' if args.no_lock_heading else 'on'} | "
         f"rf={'off' if args.no_rangefinder else 'auto'}"
     )
     print(
@@ -1417,11 +1437,20 @@ def run_mission(args: argparse.Namespace) -> int:
                 outlier_jump_m=args.outlier_jump_m,
             )
 
+            # Temporarily lock arrival heading during CENTER / DESCEND / LOCK / DROP only
+            hold_yaw_deg: Optional[float] = None
+            if not args.no_lock_heading:
+                tlm_arr = mav.snapshot()
+                raw_yaw = tlm_arr.yaw_deg if tlm_arr.yaw_deg is not None else tlm_arr.hdg_deg
+                if raw_yaw is not None:
+                    hold_yaw_deg = float(raw_yaw) % 360.0
+            hdg_note = f"hdg_lock={hold_yaw_deg:.1f}deg" if hold_yaw_deg is not None else "hdg_lock=off"
+
             try:
                 # Slow, attitude-compensated visual centering over person's head at cruise alt
                 print(
                     f"[center] Arrived at Target #{tid} -> attitude-compensated head centering "
-                    f"(circle<={cruise_circle_m:.2f}m)..."
+                    f"(circle<={cruise_circle_m:.2f}m, {hdg_note})..."
                 )
                 ok, centered, guided_lost, est_lat, est_lon = center_on_head(
                     mav=mav,
@@ -1438,6 +1467,7 @@ def run_mission(args: argparse.Namespace) -> int:
                     guided_lost=guided_lost,
                     timeout_s=max(args.center_timeout, args.search_wait),
                     phase="CENTER",
+                    hold_yaw_deg=hold_yaw_deg,
                 )
                 if not ok:
                     return 1
@@ -1503,7 +1533,7 @@ def run_mission(args: argparse.Namespace) -> int:
                                     desc_last_seq = fseq
 
                         if desc_goto_gate.should_send(drop_lat, drop_lon, drop_alt, now_mono):
-                            mav.goto(drop_lat, drop_lon, drop_alt)
+                            _send_goto(mav, drop_lat, drop_lon, drop_alt, hold_yaw_deg=hold_yaw_deg)
                             desc_goto_gate.record_sent(drop_lat, drop_lon, drop_alt, now_mono)
                         desc_cond = evaluate_lock_conditions(
                             tlm.roll_deg, tlm.pitch_deg, tlm.rollspeed_dps, tlm.pitchspeed_dps,
@@ -1535,6 +1565,7 @@ def run_mission(args: argparse.Namespace) -> int:
                         guided_lost=guided_lost,
                         timeout_s=args.recenter_timeout,
                         phase="LOCK",
+                        hold_yaw_deg=hold_yaw_deg,
                     )
                     if not ok:
                         return 1
@@ -1557,6 +1588,7 @@ def run_mission(args: argparse.Namespace) -> int:
                     hold_s=args.servo_hold,
                     reclose=args.servo_reclose,
                     guided_lost=guided_lost,
+                    hold_yaw_deg=hold_yaw_deg,
                 )
                 servo_state[ch] = new_pwm
                 if not ok:
@@ -1676,6 +1708,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--goto-deadband-m", type=float, default=0.15, help="Resend goto only when target shifts >= this (m)")
     p.add_argument("--goto-refresh-s", type=float, default=0.5, help="Periodic goto keepalive interval (s)")
     p.add_argument("--no-rangefinder", action="store_true", help="Disable DISTANCE_SENSOR AGL (force EKF relative_alt)")
+    p.add_argument("--no-lock-heading", action="store_true", help="Allow ArduCopter to yaw during centering/descent/drop")
     p.add_argument("--allow-no-attitude", action="store_true", help="Allow flight even if ATTITUDE stream is missing")
     p.add_argument("--cam-offset-x-m", type=float, default=0.0, help="Camera X offset in body FRD frame (+forward, m)")
     p.add_argument("--cam-offset-y-m", type=float, default=0.0, help="Camera Y offset in body FRD frame (+right, m)")

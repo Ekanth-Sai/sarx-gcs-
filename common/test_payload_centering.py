@@ -24,6 +24,7 @@ from payload_delivery import (  # noqa: E402
     RobustTargetEstimator,
     SlidingWindowLockGate,
     SpeedController,
+    _send_goto,
     compute_bay_command_latlon,
     estimate_head_ground_position,
     evaluate_lock_conditions,
@@ -41,9 +42,16 @@ from pi_delivery_vision import draw_delivery_overlay  # noqa: E402
 class FakeMav:
     def __init__(self):
         self.speeds: list[float] = []
+        self.gotos: list[tuple] = []
 
     def set_speed(self, speed_mps: float) -> None:
         self.speeds.append(speed_mps)
+
+    def goto(self, lat: float, lon: float, alt_m: float) -> None:
+        self.gotos.append(("goto", lat, lon, alt_m))
+
+    def goto_with_yaw(self, lat: float, lon: float, alt_m: float, yaw_deg: float) -> None:
+        self.gotos.append(("goto_with_yaw", lat, lon, alt_m, yaw_deg))
 
 
 class TestPayloadCentering(unittest.TestCase):
@@ -204,6 +212,15 @@ class TestPayloadCentering(unittest.TestCase):
             gate.record(5, 10.8, has_det=True, in_circle=False, conditions_ok=True, far_outside=True),
             (False, 0),
         )
+
+    def test_send_goto_temporary_heading_lock(self):
+        mav = FakeMav()
+        _send_goto(mav, 17.5, 78.3, 20.0, hold_yaw_deg=123.4)
+        _send_goto(mav, 17.5, 78.3, 20.0, hold_yaw_deg=None)
+        self.assertEqual(mav.gotos, [
+            ("goto_with_yaw", 17.5, 78.3, 20.0, 123.4),
+            ("goto", 17.5, 78.3, 20.0),
+        ])
 
     def test_mavclient_attitude_interpolation_yaw_wrap(self):
         # Construct minimal MavClient shell without opening a socket
