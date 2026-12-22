@@ -23,7 +23,7 @@ class OnnxPersonDetector(BaseDetector):
 
     def __init__(
         self,
-        model_path: str = "models/yolo26n_640.onnx",
+        model_path: str = "models/yolo11n_640.onnx",
         confidence_threshold: float = 0.35,
         nms_threshold: float = 0.45,
         num_threads: int = 4,

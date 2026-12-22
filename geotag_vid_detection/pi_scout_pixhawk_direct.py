@@ -384,8 +384,8 @@ class PiScoutDirectPipeline:
         # Detection settings
         det = cfg.get("detection", {})
         self.det_backend = str(det.get("backend", "auto")).lower()
-        self.model_path = det.get("model_path", "models/yolo26n_ncnn_model")
-        self.fallback_onnx_path = det.get("fallback_onnx_path", "models/yolo26n_640.onnx")
+        self.model_path = det.get("model_path", "models/visdrone_yolo11n_640_ncnn_model")
+        self.fallback_onnx_path = det.get("fallback_onnx_path", "models/yolo11n_640.onnx")
         self.imgsz = int(det.get("imgsz", 640))
         self.confidence_thresh = float(det.get("confidence_threshold", 0.25))
         self.nms_thresh = float(det.get("nms_threshold", 0.45))
@@ -1245,7 +1245,7 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
     parser.add_argument("--backend", default=det.get("backend", "auto"),
                         choices=["auto", "ncnn", "onnx"],
                         help="Detection backend: auto, ncnn, or onnx")
-    parser.add_argument("--model", default=det.get("model_path", "models/yolo26n_ncnn_model"),
+    parser.add_argument("--model", default=det.get("model_path", "models/visdrone_yolo11n_640_ncnn_model"),
                         help="Path to NCNN model directory or ONNX model")
     parser.add_argument("--imgsz", type=int, default=det.get("imgsz", 640),
                         help="Square inference input size for NCNN (multiple of 32)")

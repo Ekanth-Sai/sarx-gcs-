@@ -164,11 +164,25 @@ class CameraModel:
     def project_point_to_pixel(self, pt_cam: np.ndarray) -> Optional[Tuple[float, float]]:
         """
         Projects a 3D point in camera frame [X, Y, Z] to pixel coordinates (u, v).
+        Applies lens distortion via cv2.projectPoints when calibrated K/D are configured.
         Returns None if the point is behind the camera (Z <= 0).
         """
-        x, y, z = pt_cam[0], pt_cam[1], pt_cam[2]
+        x, y, z = float(pt_cam[0]), float(pt_cam[1]), float(pt_cam[2])
         if z <= 1e-6:
             return None  # Behind or at camera optical center
+
+        if self._calibrated or np.any(self._dist_array != 0.0):
+            K = self._camera_matrix if self._camera_matrix is not None else self.intrinsic_matrix
+            pts = np.array([[x, y, z]], dtype=np.float64)
+            proj, _ = cv2.projectPoints(
+                pts,
+                np.zeros((3, 1), dtype=np.float64),
+                np.zeros((3, 1), dtype=np.float64),
+                K,
+                self._dist_array,
+            )
+            u, v = float(proj[0, 0, 0]), float(proj[0, 0, 1])
+            return u, v
 
         u = self.fx * (x / z) + self.cx
         v = self.fy * (y / z) + self.cy

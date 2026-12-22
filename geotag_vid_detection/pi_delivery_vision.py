@@ -83,23 +83,24 @@ def compute_head_error(
     det_norm: Dict[str, Any],
     head_y_ratio: float,
     center_tol: float,
+    center_norm: Tuple[float, float] = (0.5, 0.5),
 ) -> Dict[str, Any]:
-    """Compute head anchor and normalized offset from frame center (0.5, 0.5).
+    """Compute head anchor and normalized offset from center_norm (default (0.5, 0.5)).
 
-    Matches payload_delivery.compute_head_centering_velocity:
-      err_x, err_y in [-1..+1] (+x right, +y down).
+    err_x, err_y in [-1..+1] (+x right, +y down) relative to center_norm.
     """
     xmin = float(det_norm.get("xmin", 0.5))
     xmax = float(det_norm.get("xmax", 0.5))
     ymin = float(det_norm.get("ymin", 0.5))
     ymax = float(det_norm.get("ymax", 0.5))
     ratio = max(0.0, min(1.0, float(head_y_ratio)))
+    cx, cy = float(center_norm[0]), float(center_norm[1])
 
     ax = 0.5 * (xmin + xmax)
     ay = ymin + ratio * max(0.0, ymax - ymin)
-    ex = (ax - 0.5) * 2.0
-    ey = (ay - 0.5) * 2.0
-    dist = math.hypot(ax - 0.5, ay - 0.5)
+    ex = (ax - cx) * 2.0
+    ey = (ay - cy) * 2.0
+    dist = math.hypot(ax - cx, ay - cy)
     aligned = abs(ex) <= center_tol and abs(ey) <= center_tol
     return {
         "anchor_x": ax,
@@ -115,13 +116,19 @@ def select_primary_detection(
     det_snapshot: List[Dict[str, Any]],
     head_y_ratio: float,
     center_tol: float,
+    center_norm: Tuple[float, float] = (0.5, 0.5),
 ) -> Tuple[Optional[int], Optional[Dict[str, Any]]]:
-    """Pick the detection whose head anchor is closest to image center (0.5, 0.5)."""
+    """Pick the detection whose head anchor is closest to center_norm (dynamic nadir or (0.5, 0.5))."""
     best_idx: Optional[int] = None
     best_info: Optional[Dict[str, Any]] = None
     best_dist = float("inf")
     for idx, d in enumerate(det_snapshot):
-        info = compute_head_error(d, head_y_ratio=head_y_ratio, center_tol=center_tol)
+        info = compute_head_error(
+            d,
+            head_y_ratio=head_y_ratio,
+            center_tol=center_tol,
+            center_norm=center_norm,
+        )
         if info["dist"] < best_dist:
             best_dist = info["dist"]
             best_idx = idx
@@ -138,24 +145,50 @@ def draw_delivery_overlay(
     inf_ms: float,
     recording: bool,
     standby: bool = False,
+    overlay: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], bool]:
-    """Draw (0.5, 0.5) crosshair, tolerance box, person bboxes, head anchor & vector."""
+    """Draw crosshair (dynamic true-nadir when overlay provided, else (0.5, 0.5)), drop circle, head anchor & vector."""
     h, w = frame.shape[:2]
-    cx, cy = w // 2, h // 2
+    opt_cx, opt_cy = w // 2, h // 2
+    use_dyn = (
+        overlay is not None
+        and overlay.get("nadir_x") is not None
+        and overlay.get("nadir_y") is not None
+    )
+    if use_dyn:
+        nadir_norm = (float(overlay["nadir_x"]), float(overlay["nadir_y"]))
+        cx = int(round(nadir_norm[0] * w))
+        cy = int(round(nadir_norm[1] * h))
+        cx_draw = max(4, min(w - 5, cx))
+        cy_draw = max(38, min(h - 5, cy))
+    else:
+        nadir_norm = (0.5, 0.5)
+        cx, cy = opt_cx, opt_cy
+        cx_draw, cy_draw = cx, cy
 
     primary_idx, primary_info = (
-        select_primary_detection(det_snapshot, head_y_ratio, center_tol)
+        select_primary_detection(det_snapshot, head_y_ratio, center_tol, center_norm=nadir_norm)
         if (det_snapshot and not standby)
         else (None, None)
     )
-    aligned = bool(primary_info and primary_info["aligned"])
+    aligned = bool(overlay.get("locked", False)) if use_dyn else bool(primary_info and primary_info["aligned"])
 
     # Color palette (BGR)
     crosshair_col = (0, 230, 0) if aligned else (0, 220, 255)
     tol_col = (0, 230, 0) if aligned else (200, 200, 0)
 
-    # 1. Tolerance box around (0.5, 0.5): |err_x| <= center_tol => |dx| <= (center_tol / 2) * w
-    if center_tol > 0:
+    # 1. Drop circle (attitude-compensated metric radius) or fallback tolerance box
+    if use_dyn:
+        # Subtle static optical center marker + shift vector so tilt compensation is visible
+        cv2.line(frame, (opt_cx - 7, opt_cy), (opt_cx + 7, opt_cy), (120, 120, 120), 1)
+        cv2.line(frame, (opt_cx, opt_cy - 7), (opt_cx, opt_cy + 7), (120, 120, 120), 1)
+        cv2.putText(frame, "OPT", (opt_cx + 6, opt_cy - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.35, (140, 140, 140), 1, cv2.LINE_AA)
+        cv2.line(frame, (opt_cx, opt_cy), (cx_draw, cy_draw), (160, 160, 160), 1, cv2.LINE_AA)
+        circle_r_norm = float(overlay.get("circle_r_norm", 0.0) or 0.0)
+        if circle_r_norm > 0.0:
+            r_px = max(8, int(round(circle_r_norm * w)))
+            cv2.circle(frame, (cx, cy), r_px, tol_col, 2 if aligned else 1, cv2.LINE_AA)
+    elif center_tol > 0:
         half_tx = max(6, int(round((center_tol * 0.5) * w)))
         half_ty = max(6, int(round((center_tol * 0.5) * h)))
         cv2.rectangle(
@@ -167,18 +200,19 @@ def draw_delivery_overlay(
             cv2.LINE_AA,
         )
 
-    # 2. Subtle full-frame guide axes + crisp center crosshair at (0.5, 0.5)
-    cv2.line(frame, (cx, 36), (cx, h), (70, 70, 70), 1)
-    cv2.line(frame, (0, cy), (w, cy), (70, 70, 70), 1)
+    # 2. Subtle guide axes + crisp crosshair (true nadir or optical center)
+    cv2.line(frame, (cx_draw, 36), (cx_draw, h), (70, 70, 70), 1)
+    cv2.line(frame, (0, cy_draw), (w, cy_draw), (70, 70, 70), 1)
     arm = max(18, min(w, h) // 24)
-    cv2.line(frame, (cx - arm, cy), (cx + arm, cy), crosshair_col, 2, cv2.LINE_AA)
-    cv2.line(frame, (cx, cy - arm), (cx, cy + arm), crosshair_col, 2, cv2.LINE_AA)
-    cv2.circle(frame, (cx, cy), 5, crosshair_col, 1, cv2.LINE_AA)
-    cv2.circle(frame, (cx, cy), 2, crosshair_col, -1, cv2.LINE_AA)
+    cv2.line(frame, (cx_draw - arm, cy_draw), (cx_draw + arm, cy_draw), crosshair_col, 2, cv2.LINE_AA)
+    cv2.line(frame, (cx_draw, cy_draw - arm), (cx_draw, cy_draw + arm), crosshair_col, 2, cv2.LINE_AA)
+    cv2.circle(frame, (cx_draw, cy_draw), 5, crosshair_col, 1, cv2.LINE_AA)
+    cv2.circle(frame, (cx_draw, cy_draw), 2, crosshair_col, -1, cv2.LINE_AA)
+    label_txt = "NADIR" if use_dyn else "(0.5, 0.5)"
     cv2.putText(
         frame,
-        "(0.5, 0.5)",
-        (cx + 8, cy + 16),
+        label_txt,
+        (min(w - 60, cx_draw + 8), min(h - 8, cy_draw + 16)),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.4,
         crosshair_col,
@@ -211,11 +245,11 @@ def draw_delivery_overlay(
 
                 ax_px = int(round(primary_info["anchor_x"] * w))
                 ay_px = int(round(primary_info["anchor_y"] * h))
-                # Vector from head anchor to center crosshair (direction drone needs to align)
+                # Vector from head anchor to true-nadir crosshair (direction drone needs to align)
                 cv2.arrowedLine(
                     frame,
                     (ax_px, ay_px),
-                    (cx, cy),
+                    (cx_draw, cy_draw),
                     box_col,
                     2,
                     cv2.LINE_AA,
@@ -251,6 +285,21 @@ def draw_delivery_overlay(
     if standby:
         state_txt = "STANDBY - WAITING FOR START"
         state_col = (0, 215, 255)
+    elif use_dyn:
+        phase = str(overlay.get("phase", "CENTER"))
+        d_m = overlay.get("dist_m")
+        d_txt = f"r={d_m:.2f}m" if d_m is not None else "r=--"
+        r_d = float(overlay.get("roll_deg", 0.0))
+        p_d = float(overlay.get("pitch_deg", 0.0))
+        lvl = "LVL" if overlay.get("level_ok") else "TILT"
+        stl = "HOLD" if overlay.get("settled_ok") else "MOV"
+        alt_src = overlay.get("alt_src")
+        src_tag = f" {alt_src}" if alt_src else ""
+        rate_tag = ""
+        if "rate_ok" in overlay:
+            rate_tag = "/STBL" if overlay.get("rate_ok") else "/RATE"
+        state_txt = f"{phase} {d_txt}{src_tag} R={r_d:+.1f} P={p_d:+.1f} [{lvl}{rate_tag}/{stl}]"
+        state_col = (0, 235, 0) if aligned else (0, 165, 255)
     elif primary_info is None:
         state_txt = "NO TARGET"
         state_col = (180, 180, 180)
@@ -290,8 +339,8 @@ class DeliveryVisionPipeline:
 
         det = cfg.get("detection", {})
         self.det_backend = str(det.get("backend", "auto")).lower()
-        self.model_path = det.get("model_path", "models/yolo26n_ncnn_model")
-        self.fallback_onnx_path = det.get("fallback_onnx_path", "models/yolo26n_640.onnx")
+        self.model_path = det.get("model_path", "models/visdrone_yolo11n_640_ncnn_model")
+        self.fallback_onnx_path = det.get("fallback_onnx_path", "models/yolo11n_640.onnx")
         self.imgsz = int(det.get("imgsz", 640))
         self.confidence_thresh = float(det.get("confidence_threshold", 0.25))
         self.nms_thresh = float(det.get("nms_threshold", 0.45))
@@ -299,7 +348,7 @@ class DeliveryVisionPipeline:
         self.target_fps = float(det.get("target_fps", 6.0))
 
         # Delivery visual overlay settings (matches payload_delivery.py defaults)
-        self.head_y_ratio = max(0.0, min(1.0, float(cfg.get("head_y_ratio", 0.35))))
+        self.head_y_ratio = max(0.0, min(1.0, float(cfg.get("head_y_ratio", 0.5))))
         self.center_tol = max(0.0, min(1.0, float(cfg.get("center_tol", 0.12))))
 
         out = cfg.get("output", {})
@@ -333,6 +382,9 @@ class DeliveryVisionPipeline:
         self._latest_detections: List[Dict[str, Any]] = []
         self._latest_det_ts: float = 0.0
         self._det_frame_seq: int = 0
+        self._overlay_lock = threading.Lock()
+        self._latest_overlay: Optional[Dict[str, Any]] = None
+        self._latest_overlay_ts: float = 0.0
 
         self.running = False
         self.camera: Optional[ThreadedCamera] = None
@@ -498,6 +550,11 @@ class DeliveryVisionPipeline:
                 except Exception:
                     continue
                 cmd = msg.get("cmd")
+                if cmd == "overlay":
+                    with self._overlay_lock:
+                        self._latest_overlay = dict(msg)
+                        self._latest_overlay_ts = time.monotonic()
+                    continue
                 if cmd == "start":
                     self._start_session()
                 elif cmd == "stop":
@@ -590,7 +647,7 @@ class DeliveryVisionPipeline:
                     break
                 t0 = time.time()
 
-                has_frame, frame, _raw_idx, f_time = self.camera.read_latest()
+                has_frame, frame, _raw_idx, f_time, f_mono = self.camera.read_latest_with_mono()
                 if not has_frame or frame is None:
                     if self.camera.is_video_file and not self.camera.is_alive():
                         print("[i] End of video stream reached.")
@@ -636,7 +693,8 @@ class DeliveryVisionPipeline:
 
                     with self._latest_det_lock:
                         self._latest_detections = det_snapshot
-                        self._latest_det_ts = time.monotonic()
+                        # Record monotonic capture timestamp so det_age_s includes inference latency
+                        self._latest_det_ts = f_mono if f_mono > 0.0 else time.monotonic()
                         self._det_frame_seq = frame_count
 
                     actual_fps = frame_count / max(0.1, time.time() - t_start)
@@ -650,6 +708,12 @@ class DeliveryVisionPipeline:
                             if self.raw_video_writer is not None:
                                 self.raw_video_writer.write(frame)
 
+                            with self._overlay_lock:
+                                ov_fresh = (
+                                    self._latest_overlay is not None
+                                    and (time.monotonic() - self._latest_overlay_ts) <= 1.0
+                                )
+                                ov = dict(self._latest_overlay) if ov_fresh else None
                             annotated = frame.copy() if (self.raw_video_writer is not None) else frame
                             primary_info, aligned = draw_delivery_overlay(
                                 annotated,
@@ -660,6 +724,7 @@ class DeliveryVisionPipeline:
                                 inf_ms=inf_ms,
                                 recording=recording,
                                 standby=False,
+                                overlay=ov,
                             )
 
                             if self.video_writer is not None:
@@ -782,7 +847,7 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
     p.add_argument("--no-invert-vertical", dest="invert_vertical", action="store_false", help="Disable vertical camera flip")
 
     # Detection options
-    p.add_argument("--model", default=det.get("model_path", "models/yolo26n_ncnn_model"), help="YOLO NCNN dir or ONNX model path")
+    p.add_argument("--model", default=det.get("model_path", "models/visdrone_yolo11n_640_ncnn_model"), help="YOLO NCNN dir or ONNX model path")
     p.add_argument("--imgsz", type=int, default=int(det.get("imgsz", 640)), help="NCNN input size (multiple of 32)")
     p.add_argument("--fps", type=float, default=float(det.get("target_fps", 6.0)), help="Target detection FPS")
     p.add_argument("--threads", type=int, default=int(det.get("cpu_threads", 4)), help="CPU threads for inference")
@@ -790,7 +855,7 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
     p.add_argument("--max-frames", type=int, default=None, help="Stop after processing N frames")
 
     # Visual centering overlay options (match payload_delivery.py defaults)
-    p.add_argument("--head-y-ratio", type=float, default=0.35, help="BBox Y anchor for head (0=top, 0.5=center, default 0.35)")
+    p.add_argument("--head-y-ratio", type=float, default=0.5, help="BBox Y anchor for head (0=top, 0.5=center, default 0.5)")
     p.add_argument("--center-tol", type=float, default=0.12, help="Normalized center tolerance box (default 0.12)")
 
     # Output / preview / IPC options

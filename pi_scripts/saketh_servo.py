@@ -38,6 +38,7 @@ import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
@@ -65,6 +66,17 @@ class Telemetry:
     vy_ms: float = 0.0
     groundspeed_ms: float = 0.0
     hdg_deg: Optional[float] = None
+    roll_deg: float = 0.0
+    pitch_deg: float = 0.0
+    yaw_deg: Optional[float] = None
+    rollspeed_dps: float = 0.0
+    pitchspeed_dps: float = 0.0
+    yawspeed_dps: float = 0.0
+    attitude_seen: bool = False
+    attitude_ts: float = 0.0
+    global_pos_ts: float = 0.0
+    rangefinder_m: Optional[float] = None
+    rangefinder_ts: float = 0.0
     armed: bool = False
     mode: str = ""
     fix_type: int = 0
@@ -206,6 +218,9 @@ class MavClient:
         self._last_pump_err_log = 0.0
         self._params: Dict[str, float] = {}
         self._param_event = threading.Event()
+        # Timestamped attitude ring buffer: (monotonic_ts, roll_deg, pitch_deg, yaw_deg)
+        self._att_history: "deque[Tuple[float, float, float, float]]" = deque(maxlen=200)
+        self._att_lock = threading.Lock()
 
     def set_message_interval(self, msg_id: int, rate_hz: float) -> None:
         """Request a specific MAVLink message at rate_hz (0 to disable)."""
@@ -222,10 +237,12 @@ class MavClient:
             )
 
     def request_streams(self) -> None:
-        """Request GPS, global position, battery, and servo output streams."""
+        """Request attitude, GPS, global position, rangefinder, battery, and servo output streams."""
+        self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_ATTITUDE, 25.0)
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GPS_RAW_INT, 2.0)
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GPS2_RAW, 2.0)
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_GLOBAL_POSITION_INT, 10.0)
+        self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_DISTANCE_SENSOR, 10.0)
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_VFR_HUD, 5.0)
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_SYS_STATUS, 2.0)
         self.set_message_interval(mavutil.mavlink.MAVLINK_MSG_ID_SERVO_OUTPUT_RAW, 5.0)
@@ -368,8 +385,35 @@ class MavClient:
                             )
                             self.tlm.mode = mavutil.mode_string_v10(msg)
                             self.tlm.last_heartbeat = time.time()
+                        elif t == "ATTITUDE":
+                            if (
+                                math.isfinite(msg.roll)
+                                and math.isfinite(msg.pitch)
+                                and math.isfinite(msg.yaw)
+                            ):
+                                roll_d = math.degrees(msg.roll)
+                                pitch_d = math.degrees(msg.pitch)
+                                yaw_d = math.degrees(msg.yaw) % 360.0
+                                now_mono = time.monotonic()
+                                self.tlm.roll_deg = roll_d
+                                self.tlm.pitch_deg = pitch_d
+                                self.tlm.yaw_deg = yaw_d
+                                rs = getattr(msg, "rollspeed", 0.0)
+                                ps = getattr(msg, "pitchspeed", 0.0)
+                                ys = getattr(msg, "yawspeed", 0.0)
+                                if math.isfinite(rs):
+                                    self.tlm.rollspeed_dps = math.degrees(rs)
+                                if math.isfinite(ps):
+                                    self.tlm.pitchspeed_dps = math.degrees(ps)
+                                if math.isfinite(ys):
+                                    self.tlm.yawspeed_dps = math.degrees(ys)
+                                self.tlm.attitude_seen = True
+                                self.tlm.attitude_ts = now_mono
+                                with self._att_lock:
+                                    self._att_history.append((now_mono, roll_d, pitch_d, yaw_d))
                         elif t == "GLOBAL_POSITION_INT":
                             self.tlm.global_pos_seen = True
+                            self.tlm.global_pos_ts = time.monotonic()
                             self.tlm.lat = msg.lat / 1e7
                             self.tlm.lon = msg.lon / 1e7
                             self.tlm.rel_alt = msg.relative_alt / 1000.0
@@ -381,6 +425,19 @@ class MavClient:
                             hdg = getattr(msg, "hdg", 65535)
                             if 0 <= hdg < 36000:
                                 self.tlm.hdg_deg = hdg / 100.0
+                        elif t == "DISTANCE_SENSOR":
+                            orient = getattr(msg, "orientation", 25)
+                            downward_code = getattr(
+                                mavutil.mavlink, "MAV_SENSOR_ROTATION_PITCH_270", 25
+                            )
+                            if orient == downward_code:
+                                dist_cm = int(getattr(msg, "current_distance", 0))
+                                min_cm = int(getattr(msg, "min_distance", 0))
+                                max_cm = int(getattr(msg, "max_distance", 65535))
+                                upper_cm = max_cm if max_cm > 0 else 65535
+                                if 0 < dist_cm < 65535 and dist_cm > min_cm and dist_cm < upper_cm:
+                                    self.tlm.rangefinder_m = dist_cm / 100.0
+                                    self.tlm.rangefinder_ts = time.monotonic()
                         elif t == "VFR_HUD":
                             if not self.tlm.global_pos_seen:
                                 self.tlm.groundspeed_ms = float(
@@ -436,6 +493,50 @@ class MavClient:
             data = {k: v for k, v in self.tlm.__dict__.items() if k not in ("_lock", "servo_raw")}
             data["servo_raw"] = dict(self.tlm.servo_raw)
             return Telemetry(**data)
+
+    def get_attitude_at(
+        self, target_mono_ts: float, max_gap_s: float = 0.6
+    ) -> Optional[Tuple[float, float, float]]:
+        """Return (roll_deg, pitch_deg, yaw_deg) interpolated at target_mono_ts.
+
+        Uses shortest-arc interpolation for yaw and falls back to the nearest
+        buffered sample when target_mono_ts lies slightly outside the buffer.
+        Returns None if no attitude sample is within max_gap_s.
+        """
+        with self._att_lock:
+            if not self._att_history:
+                return None
+            samples = list(self._att_history)
+
+        if target_mono_ts <= samples[0][0]:
+            if abs(samples[0][0] - target_mono_ts) > max_gap_s:
+                return None
+            _, r, p, y = samples[0]
+            return r, p, y
+
+        if target_mono_ts >= samples[-1][0]:
+            if abs(target_mono_ts - samples[-1][0]) > max_gap_s:
+                return None
+            _, r, p, y = samples[-1]
+            return r, p, y
+
+        for i in range(len(samples) - 1, 0, -1):
+            t0, r0, p0, y0 = samples[i - 1]
+            t1, r1, p1, y1 = samples[i]
+            if t0 <= target_mono_ts <= t1:
+                if (t1 - t0) > max_gap_s:
+                    pick = samples[i] if (t1 - target_mono_ts) < (target_mono_ts - t0) else samples[i - 1]
+                    if abs(pick[0] - target_mono_ts) > max_gap_s:
+                        return None
+                    return pick[1], pick[2], pick[3]
+                alpha = (target_mono_ts - t0) / max(1e-6, t1 - t0)
+                r = r0 + alpha * (r1 - r0)
+                p = p0 + alpha * (p1 - p0)
+                dy = ((y1 - y0 + 180.0) % 360.0) - 180.0
+                y = (y0 + alpha * dy) % 360.0
+                return r, p, y
+
+        return None
 
     def get_param(self, name: str, timeout: float = 2.0) -> Optional[float]:
         """Read a single ArduPilot parameter by exact name."""
@@ -582,6 +683,35 @@ class MavClient:
             self.set_mode("LAND")
         except Exception:
             pass
+
+
+def get_effective_agl_m(
+    tlm: Telemetry,
+    fallback_alt_m: float,
+    use_rangefinder: bool = True,
+    max_age_s: float = 0.5,
+    min_valid_m: float = 0.3,
+    max_valid_m: float = 30.0,
+    now_mono: Optional[float] = None,
+) -> Tuple[float, str]:
+    """Return (agl_m, source) using tilt-corrected downward rangefinder when fresh/valid.
+
+    Falls back cleanly to GLOBAL_POSITION_INT.relative_alt ('EKF') or fallback_alt_m ('FALLBACK').
+    """
+    now = time.monotonic() if now_mono is None else float(now_mono)
+    if (
+        use_rangefinder
+        and tlm.rangefinder_m is not None
+        and tlm.rangefinder_ts > 0.0
+        and (now - tlm.rangefinder_ts) <= max_age_s
+        and min_valid_m <= tlm.rangefinder_m <= max_valid_m
+    ):
+        cos_tilt = math.cos(math.radians(tlm.roll_deg)) * math.cos(math.radians(tlm.pitch_deg))
+        if cos_tilt > 0.2:
+            return tlm.rangefinder_m * cos_tilt, "RF"
+    if tlm.rel_alt > 0.5:
+        return tlm.rel_alt, "EKF"
+    return fallback_alt_m, "FALLBACK"
 
 
 def check_guided_and_armed(tlm: Telemetry, guided_lost_count: int) -> Tuple[bool, int]:

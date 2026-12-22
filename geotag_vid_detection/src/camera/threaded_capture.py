@@ -69,6 +69,7 @@ class ThreadedCamera:
         self._frame_idx: int = 0
         self._last_served_idx: int = -1
         self._last_frame_time: float = 0.0
+        self._last_frame_mono: float = 0.0
         self._finished: bool = False
         self.is_video_file = (
             isinstance(source, str)
@@ -113,6 +114,7 @@ class ThreadedCamera:
                 self._latest_frame = initial_frame
                 self._frame_idx = 1
                 self._last_frame_time = time.time()
+                self._last_frame_mono = time.monotonic()
                 self.actual_width = initial_frame.shape[1]
                 self.actual_height = initial_frame.shape[0]
                 self.actual_fps = self.target_fps
@@ -173,6 +175,7 @@ class ThreadedCamera:
                     self._latest_frame = frame
                     self._frame_idx = 1
                     self._last_frame_time = time.time()
+                    self._last_frame_mono = time.monotonic()
                     self.actual_width = frame.shape[1]
                     self.actual_height = frame.shape[0]
                     self.actual_fps = float(fps_int)
@@ -329,6 +332,7 @@ class ThreadedCamera:
                 self._latest_frame = initial_frame
                 self._frame_idx = 1
                 self._last_frame_time = time.time()
+                self._last_frame_mono = time.monotonic()
                 self.actual_width = initial_frame.shape[1]
                 self.actual_height = initial_frame.shape[0]
                 if not self.is_video_file and (self.actual_width, self.actual_height) != (self.target_width, self.target_height):
@@ -409,6 +413,30 @@ class ThreadedCamera:
                 self._latest_frame = frame
                 self._frame_idx += 1
                 self._last_frame_time = time.time()
+                self._last_frame_mono = time.monotonic()
+
+    def read_latest_with_mono(self) -> Tuple[bool, Optional[np.ndarray], int, float, float]:
+        """Like read_latest(), also returning monotonic capture timestamp for latency sync."""
+        if self.is_video_file:
+            if not self.cap or not self.cap.isOpened():
+                return False, None, self._frame_idx, time.time(), time.monotonic()
+            ret, frame = self.cap.read()
+            if not ret:
+                self._finished = True
+                return False, None, self._frame_idx, time.time(), time.monotonic()
+            frame = self._orient_frame(frame)
+            self._frame_idx += 1
+            return True, frame, self._frame_idx, time.time(), time.monotonic()
+
+        with self._lock:
+            if self._finished and self._last_served_idx >= self._frame_idx:
+                return False, None, self._frame_idx, self._last_frame_time, self._last_frame_mono
+
+            if self._latest_frame is None:
+                return False, None, self._frame_idx, self._last_frame_time, self._last_frame_mono
+
+            self._last_served_idx = self._frame_idx
+            return True, self._latest_frame.copy(), self._frame_idx, self._last_frame_time, self._last_frame_mono
 
     def read_latest(self) -> Tuple[bool, Optional[np.ndarray], int, float]:
         """
