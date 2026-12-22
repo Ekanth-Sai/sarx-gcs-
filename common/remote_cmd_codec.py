@@ -419,6 +419,7 @@ DELIVERY_VISION_FLAG_SPEC = [
 MISSION_SCRIPTS = (
     "saketh.py",
     "saketh2.py",
+    "saketh_detect_land.py",
     "saketh_servo.py",
     "saketh_person_servo.py",
     "scout_sweep.py",
@@ -442,6 +443,28 @@ MISSION_FLAG_SPEC = [
     ("--max-hdop", "float", False, "2.0", "Max GPS HDOP for prearm"),
     ("--max-wp-dist", "float", False, "2000.0", "Max waypoint distance (m)"),
     ("--max-alt", "float", False, "120.0", "Max allowed altitude (m)"),
+]
+
+DETECT_LAND_MISSION_FLAG_SPEC = [
+    ("--kml", "str", True, "cricket_ground.kml", "KML waypoint filename"),
+    ("--alt", "float", True, "10", "Cruise/search altitude (m)"),
+    ("--delay", "int", True, "10", "Countdown timer before launch (s)"),
+    ("--vision-port", "int", True, "14560", "pi_scout_runner UDP control port"),
+    ("--dry-run", "bool", False, "1", "Dry-run: verify KML & vision link only"),
+    ("--land-offset-m", "float", False, "0.0", "Land meters SHORT of geotag (0=exact)"),
+    ("--launch", "str", False, "", "Optional launch coord 'lat,lon'"),
+    ("--land", "str", False, "", "Optional fallback land coord 'lat,lon'"),
+    ("--land-at-launch", "bool", False, "1", "Land at --launch if no detection"),
+    ("--use-kml-alt", "bool", False, "1", "Use positive KML altitudes"),
+    ("--accept-radius", "float", False, "2.5", "Waypoint/landing acceptance radius (m)"),
+    ("--dwell", "float", False, "0.0", "Pause at each path waypoint (s)"),
+    ("--settle", "float", False, "2.0", "Hover-settle time before LAND (s)"),
+    ("--min-sats", "int", False, "8", "Min GPS satellites for prearm"),
+    ("--max-hdop", "float", False, "2.0", "Max GPS HDOP for prearm"),
+    ("--min-battery", "int", False, "15", "Abort if battery <= this percent"),
+    ("--max-wp-dist", "float", False, "2000.0", "Max waypoint distance (m)"),
+    ("--max-alt", "float", False, "120.0", "Max allowed altitude (m)"),
+    ("--allow-no-vision", "bool", False, "1", "Continue even if vision is offline"),
 ]
 
 SERVO_MISSION_FLAG_SPEC = [
@@ -470,7 +493,29 @@ SERVO_MISSION_FLAG_SPEC = [
 ]
 
 
-PERSON_SERVO_MISSION_FLAG_SPEC = [
+PERSON_DETECT_LAND_MISSION_FLAG_SPEC = [
+    ("--kml", "str", True, "cricket_ground.kml", "KML waypoint filename"),
+    ("--alt", "float", True, "10", "Cruise/search altitude (m)"),
+    ("--delay", "int", True, "10", "Countdown timer before launch (s)"),
+    ("--vision-port", "int", True, "14560", "pi_scout_runner UDP control port"),
+    ("--dry-run", "bool", False, "1", "Dry-run: verify KML & vision link only"),
+    ("--land-offset-m", "float", False, "0.0", "Land meters SHORT of geotag (0=exact)"),
+    ("--launch", "str", False, "", "Optional launch coord 'lat,lon'"),
+    ("--land", "str", False, "", "Optional fallback land coord 'lat,lon'"),
+    ("--land-at-launch", "bool", False, "1", "Land at --launch if no detection"),
+    ("--use-kml-alt", "bool", False, "1", "Use positive KML altitudes"),
+    ("--accept-radius", "float", False, "2.5", "Waypoint/landing acceptance radius (m)"),
+    ("--dwell", "float", False, "0.0", "Pause at each path waypoint (s)"),
+    ("--settle", "float", False, "2.0", "Hover-settle time before LAND (s)"),
+    ("--min-sats", "int", False, "8", "Min GPS satellites for prearm"),
+    ("--max-hdop", "float", False, "2.0", "Max GPS HDOP for prearm"),
+    ("--min-battery", "int", False, "15", "Abort if battery <= this percent"),
+    ("--max-wp-dist", "float", False, "2000.0", "Max waypoint distance (m)"),
+    ("--max-alt", "float", False, "120.0", "Max allowed altitude (m)"),
+    ("--allow-no-vision", "bool", False, "1", "Continue even if vision is offline"),
+]
+
+SERVO_MISSION_FLAG_SPEC = [
     *SERVO_MISSION_FLAG_SPEC[:3],
     ("--vision-port", "int", True, "14560", "pi_scout_runner UDP control port"),
     *SERVO_MISSION_FLAG_SPEC[3:],
@@ -578,6 +623,8 @@ def get_scout_flag_spec(script_name: str) -> list:
 def get_mission_flag_spec(script_name: str) -> list:
     """Return the CLI flag specification for the selected mission script."""
     name = script_name.strip()
+    if name == "saketh_detect_land.py":
+        return DETECT_LAND_MISSION_FLAG_SPEC
     if name == "saketh_servo.py":
         return SERVO_MISSION_FLAG_SPEC
     if name == "saketh_person_servo.py":

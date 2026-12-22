@@ -41,6 +41,7 @@ DIALECT = "ardupilotmega"
 STALE_FLIGHT_SCRIPTS = (
     "saketh.py",
     "saketh2.py",
+    "saketh_detect_land.py",
     "saketh_servo.py",
     "saketh_person_servo.py",
     "scout_sweep.py",
