@@ -335,7 +335,6 @@ class DeliveryVisionPipeline:
         self.shutter_us = int(cam.get("shutter_us", 0))
         self.exposure_mode = str(cam.get("exposure_mode", "sport"))
         self.analogue_gain = float(cam.get("analogue_gain", 0.0))
-        self.invert_vertical = bool(cam.get("invert_vertical", False))
 
         det = cfg.get("detection", {})
         self.det_backend = str(det.get("backend", "auto")).lower()
@@ -445,7 +444,6 @@ class DeliveryVisionPipeline:
             shutter_us=self.shutter_us,
             exposure_mode=self.exposure_mode,
             analogue_gain=self.analogue_gain,
-            invert_vertical=self.invert_vertical,
             backend=self.camera_backend,
         )
         self.camera.start()
@@ -837,14 +835,6 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
     p.add_argument("--height", type=int, default=int(cam.get("height", 720)), help="Camera capture height (px)")
     p.add_argument("--shutter", type=int, default=int(cam.get("shutter_us", 0)), help="CSI shutter speed in us (0 = auto-sport)")
     p.add_argument("--gain", type=float, default=float(cam.get("analogue_gain", 0.0)), help="Analogue gain for fixed shutter")
-    p.add_argument(
-        "--invert-vertical",
-        dest="invert_vertical",
-        action="store_true",
-        default=bool(cam.get("invert_vertical", False)),
-        help="Flip camera frames vertically",
-    )
-    p.add_argument("--no-invert-vertical", dest="invert_vertical", action="store_false", help="Disable vertical camera flip")
 
     # Detection options
     p.add_argument("--model", default=det.get("model_path", "models/visdrone_yolo11n_640_ncnn_model"), help="YOLO NCNN dir or ONNX model path")
@@ -878,7 +868,6 @@ def apply_cli_overrides(cfg: Dict[str, Any], args: argparse.Namespace) -> Dict[s
     cam_cfg["height"] = args.height
     cam_cfg["shutter_us"] = args.shutter
     cam_cfg["analogue_gain"] = args.gain
-    cam_cfg["invert_vertical"] = args.invert_vertical
 
     det_cfg = cfg.setdefault("detection", {})
     det_cfg["backend"] = args.backend

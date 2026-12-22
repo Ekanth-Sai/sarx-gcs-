@@ -411,8 +411,6 @@ DELIVERY_VISION_FLAG_SPEC = [
     ("--center-tol", "float", False, "0.12", "Normalized center tolerance box (0..1)"),
     ("--source", "str", False, "0", "Camera source index or video path"),
     ("--out-video", "str", False, "", "Output video filename"),
-    ("--invert-vertical", "bool", False, "1", "Flip camera vertically"),
-    ("--no-invert-vertical", "bool", False, "1", "Disable vertical camera flip"),
     ("--standby", "bool", False, "1", "Start in standby (wait for UDP start)"),
     ("--gui", "bool", False, "1", "Show live preview window with (0.5, 0.5) crosshair"),
     ("--no-record", "bool", False, "1", "Disable video recording"),

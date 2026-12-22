@@ -70,27 +70,24 @@ camera:
   
   # Lens Horizontal Field of View (HFOV) in degrees (used when calibration_file is null)
   # Standard Raspberry Pi Camera v2 (IMX219) is 62.2°; wide-angle IMX219 lens is ~108.3° full-sensor, ~94.4° in cropped 1280x720 mode
-  hfov_deg: 94.4
+  hfov_deg: 54.95
 
   # Optional YAML calibration file containing K (3x3 camera matrix) and D (distortion coeffs)
   # Disabled while flying the 94.4 deg wide-angle lens because camera_calibration.yaml is calibrated
   # for the 62.4 deg lens. Recalibrate at 1280x720 and restore the filename here when ready.
-  calibration_file: null
+  calibration_ "camera_calibration.yaml"
   
 
   # IMX219 exposure / shutter speed settings (reduces motion blur on moving drone)
   # shutter_us: 0 = auto-exposure (uses exposure_mode "sport")
   #             >0 = fixed shutter in microseconds (e.g. 2000 = 1/500s); pair with analogue_gain if too dark
-  shutter_us: 2000
+  shutter_us: 0
   # exposure_mode: used when shutter_us == 0 ("sport" / "short" prioritizes fast shutter with auto-gain)
   exposure_mode: "sport"
   # analogue_gain: used only when shutter_us > 0 (0.0 = auto-default 4.0x gain for fixed shutter, 1.0-16.0 manual)
   analogue_gain: 0.0
   # Estimated camera capture + transfer latency in seconds subtracted from frame timestamp for telemetry sync
   capture_latency_s: 0.04
-
-  # Flip video vertically (true = camera is mounted upside down / vertically inverted)
-  invert_vertical: true
 
 detection:
   # Inference backend: "auto" (prefers NCNN, falls back to ONNX), "ncnn", or "onnx"
@@ -119,10 +116,10 @@ detection:
 
 geotagging:
   # Deduplication radius in meters (detections closer than this are merged into the same survivor)
-  dedup_radius_m: 2.0
+  dedup_radius_m: 6.0
   
-  # Minimum consecutive detections before survivor status is confirmed
-  min_detections_to_confirm: 2
+  # Minimum consecutive valid geotag detections before survivor status is confirmed
+  min_detections_to_confirm: 3
   
   # Maximum usable raycasting range in meters (rays hitting ground further than this are discarded)
   max_usable_range_m: 75.0

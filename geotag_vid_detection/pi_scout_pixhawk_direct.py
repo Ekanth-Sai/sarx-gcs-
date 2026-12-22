@@ -379,7 +379,7 @@ class PiScoutDirectPipeline:
         self.shutter_us = int(cam.get("shutter_us", 0))
         self.exposure_mode = str(cam.get("exposure_mode", "sport"))
         self.analogue_gain = float(cam.get("analogue_gain", 0.0))
-        self.invert_vertical = bool(cam.get("invert_vertical", False))
+        self.capture_latency_s = max(0.0, float(cam.get("capture_latency_s", 0.04)))
 
         # Detection settings
         det = cfg.get("detection", {})
@@ -545,7 +545,6 @@ class PiScoutDirectPipeline:
             shutter_us=self.shutter_us,
             exposure_mode=self.exposure_mode,
             analogue_gain=self.analogue_gain,
-            invert_vertical=self.invert_vertical,
             backend=self.camera_backend,
         )
         self.camera.start()
@@ -866,8 +865,8 @@ class PiScoutDirectPipeline:
                     timestamp = f_time - t_start
                     frame_timestamp_utc = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
-                    # 2. Fetch Pixhawk Telemetry synced to frame capture timestamp
-                    telem = self.mavlink.get_telemetry_at(f_time)
+                    # 2. Fetch Pixhawk Telemetry synced to frame capture timestamp (compensating capture latency)
+                    telem = self.mavlink.get_telemetry_at(f_time - self.capture_latency_s)
                     if telem is None:
                         telem = Telemetry(
                             timestamp=timestamp,
@@ -1225,11 +1224,6 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
                         help="CSI camera shutter speed in microseconds (0 = auto-sport)")
     parser.add_argument("--gain", type=float, default=cam.get("analogue_gain", 0.0),
                         help="Analogue gain when using fixed --shutter > 0")
-    parser.add_argument("--invert-vertical", dest="invert_vertical", action="store_true",
-                        default=bool(cam.get("invert_vertical", False)),
-                        help="Flip camera frames vertically")
-    parser.add_argument("--no-invert-vertical", dest="invert_vertical", action="store_false",
-                        help="Disable vertical camera flip")
     parser.add_argument("--width", type=int, default=None, help="Override camera capture width in pixels")
     parser.add_argument("--height", type=int, default=None, help="Override camera capture height in pixels")
     parser.add_argument("--resolution", default=None, help="Override camera resolution (720, 1080, or WIDTHxHEIGHT)")
@@ -1332,7 +1326,6 @@ def apply_cli_overrides(cfg: Dict[str, Any], args: argparse.Namespace) -> Dict[s
     cam_cfg["source"] = src
     cam_cfg["shutter_us"] = args.shutter
     cam_cfg["analogue_gain"] = args.gain
-    cam_cfg["invert_vertical"] = args.invert_vertical
     if args.resolution is not None:
         presets = {"720": (1280, 720), "1080": (1920, 1080)}
         res = str(args.resolution).strip().lower()

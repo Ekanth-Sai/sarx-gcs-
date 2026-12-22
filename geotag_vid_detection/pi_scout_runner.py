@@ -121,7 +121,6 @@ class PiScoutPipeline:
         self.shutter_us = int(cam.get("shutter_us", 0))
         self.exposure_mode = str(cam.get("exposure_mode", "sport"))
         self.analogue_gain = float(cam.get("analogue_gain", 0.0))
-        self.invert_vertical = bool(cam.get("invert_vertical", False))
         self.capture_latency_s = max(0.0, float(cam.get("capture_latency_s", 0.04)))
 
         # Detection settings
@@ -196,6 +195,7 @@ class PiScoutPipeline:
         self.tracker: Optional[MultiObjectTracker] = None
         self.engine: Optional[RayCastEngine] = None
         self.survivor_table: Optional[GlobalSurvivorTable] = None
+        self._valid_geotag_hits: Dict[int, int] = {}
         self.param_logger: Optional[TelemetryParameterLogger] = None
         self.video_writer: Optional[cv2.VideoWriter] = None
         self.raw_video_writer: Optional[cv2.VideoWriter] = None
@@ -283,7 +283,6 @@ class PiScoutPipeline:
             shutter_us=self.shutter_us,
             exposure_mode=self.exposure_mode,
             analogue_gain=self.analogue_gain,
-            invert_vertical=self.invert_vertical,
             backend=self.camera_backend,
         )
         self.camera.start()
@@ -392,6 +391,7 @@ class PiScoutPipeline:
                 dedup_radius_m=self.dedup_radius_m,
                 min_detections_to_confirm=self.min_detections,
             )
+            self._valid_geotag_hits.clear()
             self.param_logger = TelemetryParameterLogger(
                 self.output_dir,
                 flush_interval=self.telemetry_log_flush_interval,
@@ -634,14 +634,19 @@ class PiScoutPipeline:
 
                     # 4. Multi-Object Tracking across consecutive frames
                     active_tracks = self.tracker.update(detections, frame_count)
+                    if self._valid_geotag_hits:
+                        live_tids = self.tracker.active_tracks
+                        for stale_tid in [tid for tid in self._valid_geotag_hits if tid not in live_tids]:
+                            del self._valid_geotag_hits[stale_tid]
 
-                    # 5. Ray-Casting & Spatial Deduplication (skip during steep banked turns)
+                    # 5. Ray-Casting & Spatial Deduplication (skip during steep banked turns or live GPS loss)
                     confirmed_in_frame = []
+                    live_telem_lost = bool(self.mavlink and self.mavlink.is_connected and telem.using_defaults)
                     attitude_stable = (
                         abs(telem.roll_deg) <= self.max_bank_deg
                         and abs(telem.pitch_deg) <= self.max_pitch_deg
                     )
-                    if attitude_stable:
+                    if attitude_stable and not live_telem_lost:
                         for track in active_tracks:
                             if self.center_only and circle_r_px > 0:
                                 dx = track.smooth_u - half_w
@@ -655,12 +660,14 @@ class PiScoutPipeline:
                                 custom_mount_pitch_deg=self.camera_tilt_deg,
                             )
                             if geotag:
+                                valid_hits = self._valid_geotag_hits.get(track.track_id, 0) + 1
+                                self._valid_geotag_hits[track.track_id] = valid_hits
                                 det_conf = track.history[-1].bbox.confidence if track.history else geotag.confidence
                                 survivor = self.survivor_table.process_geotag(
                                     geotag,
                                     timestamp,
                                     track.track_id,
-                                    track.total_frames,
+                                    valid_hits,
                                     frame_idx=frame_count,
                                     telemetry=telem,
                                     image_timestamp_utc=frame_timestamp_utc,
@@ -925,11 +932,6 @@ def build_arg_parser(defaults: Dict[str, Any]) -> argparse.ArgumentParser:
                         help="CSI camera shutter speed in microseconds (0 = auto-sport, e.g. 2000 = 1/500s)")
     parser.add_argument("--gain", type=float, default=cam.get("analogue_gain", 0.0),
                         help="Analogue gain when using fixed --shutter > 0 (0.0 = default 4.0x)")
-    parser.add_argument("--invert-vertical", dest="invert_vertical", action="store_true",
-                        default=bool(cam.get("invert_vertical", False)),
-                        help="Flip camera frames vertically (use when camera is mounted upside down)")
-    parser.add_argument("--no-invert-vertical", dest="invert_vertical", action="store_false",
-                        help="Disable vertical camera flip")
 
     # Flight overrides
     parser.add_argument("--alt", type=float, default=flt.get("default_altitude_agl_m", 20.0),
@@ -1022,7 +1024,6 @@ def apply_cli_overrides(cfg: Dict[str, Any], args: argparse.Namespace) -> Dict[s
     cam_cfg["hfov_deg"] = args.hfov
     cam_cfg["shutter_us"] = args.shutter
     cam_cfg["analogue_gain"] = args.gain
-    cam_cfg["invert_vertical"] = args.invert_vertical
     if args.calibration is not None:
         cam_cfg["calibration_file"] = args.calibration
     if args.resolution is not None:

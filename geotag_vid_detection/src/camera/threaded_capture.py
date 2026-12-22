@@ -32,7 +32,6 @@ class ThreadedCamera:
         shutter_us: int = 0,
         exposure_mode: str = "sport",
         analogue_gain: float = 0.0,
-        invert_vertical: bool = False,
         backend: str = "auto",
     ):
         backend_norm = str(backend or "auto").lower()
@@ -51,11 +50,9 @@ class ThreadedCamera:
         self.shutter_us = int(shutter_us)
         self.exposure_mode = str(exposure_mode or "sport").lower()
         self.analogue_gain = float(analogue_gain)
-        self.invert_vertical = bool(invert_vertical)
 
         self.cap: Optional[cv2.VideoCapture] = None
         self._picam2 = None
-        self._hw_vflip = False
         self._rpicam_proc: Optional[subprocess.Popen] = None
         self._rpicam_buf: bytearray = bytearray()
         self._rpicam_stderr_tail: deque = deque(maxlen=25)
@@ -91,14 +88,6 @@ class ThreadedCamera:
                 # libcamera "RGB888" outputs [B, G, R] bytes in memory, matching OpenCV BGR directly.
                 "main": {"format": "RGB888", "size": (self.target_width, self.target_height)},
             }
-            self._hw_vflip = False
-            if self.invert_vertical:
-                try:
-                    from libcamera import Transform
-                    config_kwargs["transform"] = Transform(vflip=True)
-                    self._hw_vflip = True
-                except Exception:
-                    self._hw_vflip = False
             sensor_modes = getattr(picam2, "sensor_modes", None) or []
             if any(m.get("size") == (self.target_width, self.target_height) for m in sensor_modes):
                 config_kwargs["sensor"] = {"output_size": (self.target_width, self.target_height)}
@@ -108,7 +97,6 @@ class ThreadedCamera:
             picam2.start()
             initial_frame = picam2.capture_array()
             if initial_frame is not None and initial_frame.size > 0:
-                initial_frame = self._orient_frame(initial_frame)
                 self._picam2 = picam2
                 self._backend = "picamera2"
                 self._latest_frame = initial_frame
@@ -169,7 +157,6 @@ class ThreadedCamera:
                     ).start()
                 frame = self._read_mjpeg_frame(proc.stdout, self._rpicam_buf)
                 if frame is not None:
-                    frame = self._orient_frame(frame)
                     self._rpicam_proc = proc
                     self._backend = "rpicam"
                     self._latest_frame = frame
@@ -223,12 +210,6 @@ class ThreadedCamera:
                 stream.close()
             except Exception:
                 pass
-
-    def _orient_frame(self, frame: np.ndarray) -> np.ndarray:
-        """Applies vertical flip when camera is mounted upside down (unless done in hardware)."""
-        if self.invert_vertical and not getattr(self, "_hw_vflip", False):
-            return cv2.flip(frame, 0)
-        return frame
 
     def _apply_picamera2_controls(self, picam2):
         """Applies fast-shutter / sport exposure controls and sensor FPS cap on IMX219."""
@@ -327,7 +308,6 @@ class ThreadedCamera:
             # Test-read first frame to ensure driver and hardware capture are active
             ret, initial_frame = self.cap.read()
             if ret and initial_frame is not None:
-                initial_frame = self._orient_frame(initial_frame)
                 self._backend = "opencv"
                 self._latest_frame = initial_frame
                 self._frame_idx = 1
@@ -408,7 +388,6 @@ class ThreadedCamera:
                 continue
 
             fail_count = 0
-            frame = self._orient_frame(frame)
             with self._lock:
                 self._latest_frame = frame
                 self._frame_idx += 1
@@ -424,7 +403,6 @@ class ThreadedCamera:
             if not ret:
                 self._finished = True
                 return False, None, self._frame_idx, time.time(), time.monotonic()
-            frame = self._orient_frame(frame)
             self._frame_idx += 1
             return True, frame, self._frame_idx, time.time(), time.monotonic()
 
@@ -452,7 +430,6 @@ class ThreadedCamera:
             if not ret:
                 self._finished = True
                 return False, None, self._frame_idx, time.time()
-            frame = self._orient_frame(frame)
             self._frame_idx += 1
             return True, frame, self._frame_idx, time.time()
 

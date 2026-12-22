@@ -82,7 +82,7 @@ class TestPipelineFixes(unittest.TestCase):
         self.assertEqual(cfg["camera"]["shutter_us"], 2000)
         self.assertEqual(cfg["camera"]["exposure_mode"], "sport")
         self.assertEqual(cfg["camera"]["analogue_gain"], 0.0)
-        self.assertTrue(cfg["camera"]["invert_vertical"])
+        self.assertNotIn("invert_vertical", cfg["camera"])
         self.assertTrue(cfg["output"]["record_video"])
         self.assertEqual(cfg["output"]["video_extension"], ".mp4")
         self.assertEqual(cfg["output"]["video_codec"], "mp4v")
@@ -129,25 +129,6 @@ class TestPipelineFixes(unittest.TestCase):
         self.assertIsNone(reader._master)
         self.assertFalse(reader.is_connected)
 
-    def test_invert_vertical_frame_orientation(self):
-        cam = ThreadedCamera.__new__(ThreadedCamera)
-        frame = np.array([[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [10, 11, 12]]], dtype=np.uint8)
-
-        cam.invert_vertical = False
-        np.testing.assert_array_equal(cam._orient_frame(frame), frame)
-
-        cam.invert_vertical = True
-        flipped = cam._orient_frame(frame)
-        np.testing.assert_array_equal(flipped[0], frame[1])
-        np.testing.assert_array_equal(flipped[1], frame[0])
-
-    def test_pipeline_reads_invert_vertical_from_config(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            p_true = PiScoutPipeline({"camera": {"invert_vertical": True}, "output": {"directory": tmpdir}})
-            p_false = PiScoutPipeline({"camera": {"invert_vertical": False}, "output": {"directory": tmpdir}})
-            self.assertTrue(p_true.invert_vertical)
-            self.assertFalse(p_false.invert_vertical)
-
     def test_read_mjpeg_frame_handles_fragmented_and_multi_frame_stream(self):
         img1 = np.full((1232, 1640, 3), 40, dtype=np.uint8)
         img2 = np.full((1232, 1640, 3), 200, dtype=np.uint8)
@@ -180,7 +161,6 @@ class TestPipelineFixes(unittest.TestCase):
         cam.shutter_us = 0
         cam.exposure_mode = "sport"
         cam.analogue_gain = 0.0
-        cam.invert_vertical = True
         cam._picam2 = None
         cam._rpicam_proc = None
         cam._rpicam_buf = bytearray()
@@ -221,7 +201,6 @@ class TestPipelineFixes(unittest.TestCase):
         cam.shutter_us = 0
         cam.exposure_mode = "auto"
         cam.analogue_gain = 0.0
-        cam.invert_vertical = False
         cam._picam2 = None
         cam._rpicam_proc = None
         cam._rpicam_buf = bytearray()
@@ -343,21 +322,22 @@ class TestPipelineFixes(unittest.TestCase):
             reader._hdg_deg = 135.5
             # ATTITUDE missing -> yaw falls back to _hdg_deg, defaulted_fields == ["attitude"]
             snap_no_att = reader._build_snapshot(_time.time(), now_mono=now_mono)
-            self.assertTrue(snap_no_att.using_defaults)
-            self.assertAlmostEqual(snap_no_att.yaw_deg, 135.5)
-            self.assertAlmostEqual(snap_no_att.roll_deg, 0.0)
-            self.assertAlmostEqual(snap_no_att.pitch_deg, 0.0)
-            self.assertEqual(reader.get_defaulted_fields(), ["attitude"])
+        self.assertTrue(snap_no_att.using_defaults)
+        self.assertAlmostEqual(snap_no_att.yaw_deg, 135.5)
+        self.assertAlmostEqual(snap_no_att.roll_deg, 0.0)
+        self.assertAlmostEqual(snap_no_att.pitch_deg, 0.0)
+        self.assertEqual(reader.get_defaulted_fields(), ["attitude"])
 
+        with reader._lock:
             # ATTITUDE arrives -> ATTITUDE.yaw takes precedence over _hdg_deg, defaulted_fields == []
             reader._roll_deg = 2.0
             reader._pitch_deg = -3.0
             reader._yaw_deg = 142.25
             reader._attitude_time = now_mono
             snap_live = reader._build_snapshot(_time.time(), now_mono=now_mono)
-            self.assertFalse(snap_live.using_defaults)
-            self.assertAlmostEqual(snap_live.yaw_deg, 142.25)
-            self.assertEqual(reader.get_defaulted_fields(), [])
+        self.assertFalse(snap_live.using_defaults)
+        self.assertAlmostEqual(snap_live.yaw_deg, 142.25)
+        self.assertEqual(reader.get_defaulted_fields(), [])
 
     def test_mavlink_explicit_udp_port_retains_full_timeout(self):
         reader = PixhawkMavlinkReader(connection_string="udpin:127.0.0.1:14551", timeout_s=10.0)

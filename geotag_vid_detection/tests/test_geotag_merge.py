@@ -383,6 +383,26 @@ class TestGeotagMerge(unittest.TestCase):
         self.assertIn("--min-grazing-angle", custom_cli)
         self.assertEqual(custom_cli[custom_cli.index("--min-grazing-angle") + 1], "22.5")
 
+    def test_valid_geotag_hits_prevents_single_geotag_confirmation(self):
+        """A track with skipped frames must accumulate min_detections valid geotags before confirming."""
+        table = GlobalSurvivorTable(dedup_radius_m=6.0, min_detections_to_confirm=3)
+        gt = Geotag(
+            latitude=17.5192,
+            longitude=78.3666,
+            distance_from_drone_m=5.0,
+            east_offset_m=0.0,
+            north_offset_m=5.0,
+            confidence=0.85,
+            ray_grazing_angle_deg=60.0,
+        )
+        # Simulate track_total_frames=5 while valid geotag hits is 1, 2, then 3
+        self.assertIsNone(table.process_geotag(gt, 1.0, track_id=1, track_length=1, frame_idx=10))
+        self.assertIsNone(table.process_geotag(gt, 1.2, track_id=1, track_length=2, frame_idx=11))
+        confirmed = table.process_geotag(gt, 1.4, track_id=1, track_length=3, frame_idx=12)
+        self.assertIsNotNone(confirmed)
+        self.assertEqual(confirmed.detection_count, 1)
+        self.assertEqual(len(table.get_confirmed_survivors()), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -41,7 +41,6 @@ def run_pipeline(
     dedup_radius_m: float = 14.0,
     conf_thresh: float = 0.30,
     show_live: bool = False,
-    invert_vertical: bool = False,
 ):
     if not os.path.exists(video_path):
         print(f"[-] Video file not found: {video_path}")
@@ -110,8 +109,6 @@ def run_pipeline(
         ret, frame = cap.read()
         if not ret:
             break
-        if invert_vertical:
-            frame = cv2.flip(frame, 0)
 
         timestamp = frame_idx / fps
         telem = telem_reader.get_telemetry_for_frame(frame_idx, timestamp)
@@ -255,7 +252,6 @@ if __name__ == "__main__":
     parser.add_argument("--alt", type=float, default=25.0, help="Flight altitude AGL in meters")
     parser.add_argument("--dedup", type=float, default=14.0, help="Deduplication radius in meters")
     parser.add_argument("--show", action="store_true", help="Display live OpenCV window during processing")
-    parser.add_argument("--invert-vertical", action="store_true", help="Flip video frames vertically (upside-down camera)")
     args = parser.parse_args()
 
     run_pipeline(
@@ -267,5 +263,4 @@ if __name__ == "__main__":
         default_altitude_m=args.alt,
         dedup_radius_m=args.dedup,
         show_live=args.show,
-        invert_vertical=args.invert_vertical,
     )

@@ -103,7 +103,6 @@ def capture_one_frame(cfg: Dict[str, Any]):
         shutter_us=int(cam_cfg.get("shutter_us", 0)),
         exposure_mode=str(cam_cfg.get("exposure_mode", "sport")),
         analogue_gain=float(cam_cfg.get("analogue_gain", 0.0)),
-        invert_vertical=bool(cam_cfg.get("invert_vertical", False)),
         backend=str(cam_cfg.get("backend", "auto")).lower(),
     )
     cam.start()
