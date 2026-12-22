@@ -125,11 +125,11 @@ geotagging:
   max_usable_range_m: 75.0
 
   # Minimum ray grazing angle in degrees (rejects shallow horizon-edge rays with high GPS error)
-  min_grazing_angle_deg: 45.0
+  min_grazing_angle_deg: 25.0
   # Optional per-tilt overrides (automatically applied based on camera.mount_pitch_deg / --tilt)
   min_grazing_angle_by_tilt:
     -90: 45.0
-    -60: 30.0
+    -60: 25.0
     -30: 25.0      
   
   #Δd≈ h⋅Δθ / sin^2(θg) 
