@@ -989,7 +989,7 @@
 
         <div class="callout callout-danger">
           <strong>Only enable active services — do not mix legacy services</strong>
-          A Pi set up earlier may still have <code>nidar_scout.service</code> or <code>autonomy.service</code> installed. Both <strong>conflict</strong> with <code>pi-cmd-bridge.service</code>: the first grabs the camera and port <code>14551</code>, the second port <code>14552</code>. Neither is in the repository any more, so disable them if present: <code>sudo systemctl disable --now nidar_scout.service autonomy.service</code>.
+          A Pi set up earlier may still have <code>nidar_scout.service</code> or <code>autonomy.service</code> installed. Both <strong>conflict</strong> with <code>pi-cmd-bridge.service</code>: the first grabs the camera and port <code>14551</code>, the second port <code>14552</code>. Neither is in the repository any more, so disable whichever is present, one command each: <code>sudo systemctl disable --now nidar_scout.service</code> and <code>sudo systemctl disable --now autonomy.service</code>. A "does not exist" error only means that one is not installed.
         </div>
       </section>
 
