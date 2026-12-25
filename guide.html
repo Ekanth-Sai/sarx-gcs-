@@ -989,8 +989,7 @@
 
         <div class="callout callout-danger">
           <strong>Only enable active services — do not mix legacy services</strong>
-          The repository still contains two older systemd unit templates that <strong>conflict</strong> with <code>pi-cmd-bridge.service</code>:
-          <code>geotag_vid_detection/nidar_scout.service</code> (grabs camera + port <code>14551</code>) and <code>pi_scripts/config/autonomy.service</code> (grabs port <code>14552</code>). Leave both <strong>disabled</strong> on the new Pi.
+          A Pi set up earlier may still have <code>nidar_scout.service</code> or <code>autonomy.service</code> installed. Both <strong>conflict</strong> with <code>pi-cmd-bridge.service</code>: the first grabs the camera and port <code>14551</code>, the second port <code>14552</code>. Neither is in the repository any more, so disable them if present: <code>sudo systemctl disable --now nidar_scout.service autonomy.service</code>.
         </div>
       </section>
 
@@ -1491,7 +1490,7 @@ journalctl -u pi-cmd-bridge -n 40 --no-pager</code></pre>
         <details>
           <summary>6. <code>mavlink-router</code> port busy / orphaned python flight scripts</summary>
           <div class="details-body">
-            If a script ever fails with <em>"Address already in use"</em> on <code>14552</code>, check for legacy <code>autonomy.service</code> (<code>sudo systemctl disable --now autonomy.service</code>) or kill orphaned scripts: <code>pkill -f "scout_sweep|payload_delivery|saketh"</code>.
+            If a script ever fails with <em>"Address already in use"</em> on <code>14552</code>, check for a leftover <code>autonomy.service</code> from an older setup (<code>sudo systemctl disable --now autonomy.service</code>) or kill orphaned scripts: <code>pkill -f "scout_sweep|payload_delivery|saketh"</code>.
           </div>
         </details>
 
@@ -1591,16 +1590,6 @@ journalctl -u pi-cmd-bridge -n 40 --no-pager</code></pre>
                 <td><code>pi_scripts/test_servo.py</code></td>
                 <td><span class="badge badge-amber">Bench Tool</span></td>
                 <td>Single-channel servo tester (use <code>--conn /dev/ttyACM0</code> if <code>mavlink-router</code> is stopped).</td>
-              </tr>
-              <tr>
-                <td><code>geotag_vid_detection/nidar_scout.service</code></td>
-                <td><span class="badge badge-red">Do NOT Enable</span></td>
-                <td>Legacy standalone service (conflicts with <code>pi-cmd-bridge</code> on camera &amp; port <code>14551</code>).</td>
-              </tr>
-              <tr>
-                <td><code>pi_scripts/config/autonomy.service</code></td>
-                <td><span class="badge badge-red">Do NOT Enable</span></td>
-                <td>Legacy FSM service (conflicts with <code>pi-cmd-bridge</code> on port <code>14552</code>).</td>
               </tr>
               <tr>
                 <td><code>pi_scripts/config/mavlink-router.conf</code></td>
