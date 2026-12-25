@@ -596,7 +596,6 @@ class SwarmLauncherApp:
             },
         }
         self._scout_vision_flags_by_script["pi_scout_runner.py"]["--tilt"] = "-90.0"
-        self._scout_vision_flags_by_script["pi_scout_runner.py"]["--hfov"] = "94.4"
         self._scout_vision_flags_by_script["pi_scout_runner.py"]["--center-circle-ratio"] = "0.35"
 
         self._scout_sweep_flags: Dict[str, Any] = {

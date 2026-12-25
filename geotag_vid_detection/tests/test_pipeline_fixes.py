@@ -78,15 +78,15 @@ class TestPipelineFixes(unittest.TestCase):
         self.assertEqual(cfg["camera"]["width"], 1280)
         self.assertEqual(cfg["camera"]["height"], 720)
         self.assertEqual(cfg["detection"]["target_fps"], 6)
-        self.assertAlmostEqual(cfg["camera"]["hfov_deg"], 94.4)
-        self.assertEqual(cfg["camera"]["shutter_us"], 2000)
+        self.assertAlmostEqual(cfg["camera"]["hfov_deg"], 62.65)
+        self.assertEqual(cfg["camera"]["shutter_us"], 0)
         self.assertEqual(cfg["camera"]["exposure_mode"], "sport")
         self.assertEqual(cfg["camera"]["analogue_gain"], 0.0)
         self.assertNotIn("invert_vertical", cfg["camera"])
         self.assertTrue(cfg["output"]["record_video"])
         self.assertEqual(cfg["output"]["video_extension"], ".mp4")
         self.assertEqual(cfg["output"]["video_codec"], "mp4v")
-        self.assertEqual(cfg["geotagging"]["min_grazing_angle_deg"], 45.0)
+        self.assertEqual(cfg["geotagging"]["min_grazing_angle_deg"], 25.0)
         self.assertEqual(cfg["geotagging"]["anchor_mode"], "bottom_center")
 
     def test_fixed_shutter_sets_analogue_gain(self):

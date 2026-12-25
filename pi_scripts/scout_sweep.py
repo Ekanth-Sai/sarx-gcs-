@@ -36,6 +36,7 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from kml_coverage import (  # noqa: E402
+    default_hfov_deg,
     generate_coverage_plan,
     parse_kml_boundary_with_kind,
 )
@@ -185,11 +186,14 @@ def _load_sweep_waypoints(
         sweep_angle: Optional[float] = None
         if str(args.sweep_angle).strip().lower() not in ("", "auto"):
             sweep_angle = float(args.sweep_angle)
+        hfov, hfov_source = args.hfov, "--hfov"
+        if hfov is None and args.sweep_spacing <= 0:
+            hfov, hfov_source = default_hfov_deg()
         plan = generate_coverage_plan(
             kml_path=args.kml,
             alt_m=args.alt,
             spacing_m=args.sweep_spacing,
-            hfov_deg=args.hfov,
+            hfov_deg=hfov,
             overlap=args.overlap,
             sweep_angle_deg=sweep_angle,
             wp_spacing_m=args.wp_spacing,
@@ -205,6 +209,8 @@ def _load_sweep_waypoints(
             f"area={plan.area_m2:.1f} m^2, spacing={plan.spacing_m:.2f} m, "
             f"angle={plan.sweep_angle_deg:.1f} deg, dist={plan.total_distance_m:.1f} m)"
         )
+        if args.sweep_spacing <= 0:
+            summary += f" HFOV {hfov:.2f} deg ({hfov_source})"
         return wps, summary
 
     wps = parse_kml(args.kml, args.alt, use_kml_alt=args.use_kml_alt)
@@ -834,8 +840,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--hfov",
         type=float,
-        default=94.4,
-        help="(With --plan-grid) Camera HFOV in degrees",
+        default=None,
+        help="(With --plan-grid) Camera HFOV in degrees (default: from the camera calibration)",
     )
     p.add_argument(
         "--overlap",

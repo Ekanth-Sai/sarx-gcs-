@@ -206,9 +206,40 @@ def _ensure_ccw(poly_xy: List[Tuple[float, float]]) -> List[Tuple[float, float]]
     return list(reversed(poly_xy)) if _signed_area_m2(poly_xy) < 0.0 else list(poly_xy)
 
 
+GEO_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "geotag_vid_detection")
+# Used only if the camera files cannot be read. A narrow lens gives closer lines.
+FALLBACK_HFOV_DEG = 62.2
+
+
+def default_hfov_deg(geo_dir: str = GEO_DIR) -> Tuple[float, str]:
+    """Camera HFOV to plan with when none is given, and where it came from.
+
+    Same order as the vision runner: the calibration file named in
+    scout_config.yaml, then that config's camera.hfov_deg.
+    """
+    try:
+        import yaml
+
+        with open(os.path.join(geo_dir, "config", "scout_config.yaml"), encoding="utf-8") as f:
+            cam = yaml.safe_load(f)["camera"]
+        cal_name = cam.get("calibration_file")
+        if cal_name:
+            cal_path = os.path.join(geo_dir, cal_name)
+            if os.path.isfile(cal_path):
+                with open(cal_path, encoding="utf-8") as f:
+                    cal = yaml.safe_load(f)
+                width = cal.get("image_width") or cam["width"]
+                hfov = 2.0 * math.degrees(math.atan(width / 2.0 / cal["K"][0][0]))
+                return hfov, os.path.basename(cal_path)
+        return float(cam["hfov_deg"]), "scout_config.yaml"
+    except Exception as exc:
+        print(f"[warn] Could not read the camera lens angle ({exc}); planning with {FALLBACK_HFOV_DEG} deg")
+        return FALLBACK_HFOV_DEG, "fallback"
+
+
 def compute_auto_spacing_m(
     alt_m: float,
-    hfov_deg: float = 94.4,
+    hfov_deg: Optional[float] = None,
     overlap: float = 0.30,
     min_spacing_m: float = 2.0,
     max_spacing_m: float = 25.0,
@@ -216,6 +247,8 @@ def compute_auto_spacing_m(
 ) -> float:
     """Compute sweep line spacing from altitude, camera HFOV, and desired overlap."""
     alt_m = max(1.0, float(alt_m))
+    if hfov_deg is None:
+        hfov_deg = default_hfov_deg()[0]
     hfov_rad = math.radians(max(10.0, min(170.0, float(hfov_deg))))
     swath_width = 2.0 * alt_m * math.tan(hfov_rad / 2.0)
     ratio = max(0.15, min(1.0, float(center_circle_ratio)))
@@ -399,7 +432,7 @@ def generate_coverage_plan(
     kml_path: str,
     alt_m: float,
     spacing_m: float = 0.0,
-    hfov_deg: float = 94.4,
+    hfov_deg: Optional[float] = None,
     overlap: float = 0.30,
     sweep_angle_deg: Optional[float] = None,
     wp_spacing_m: float = 0.0,
@@ -634,7 +667,8 @@ def main() -> int:
         default=0.0,
         help="Strip spacing in meters (0 = auto from --alt, --hfov, --overlap)",
     )
-    p.add_argument("--hfov", type=float, default=94.4, help="Camera HFOV in degrees")
+    p.add_argument("--hfov", type=float, default=None,
+                   help="Camera HFOV in degrees (default: from the camera calibration)")
     p.add_argument("--overlap", type=float, default=0.30, help="Swath overlap 0..0.75")
     p.add_argument(
         "--center-circle-ratio",
@@ -650,6 +684,10 @@ def main() -> int:
     angle: Optional[float] = None
     if str(args.sweep_angle).strip().lower() not in ("", "auto"):
         angle = float(args.sweep_angle)
+
+    hfov_source = "--hfov"
+    if args.hfov is None and args.spacing <= 0:
+        args.hfov, hfov_source = default_hfov_deg()
 
     plan = generate_coverage_plan(
         kml_path=args.kml,
@@ -670,6 +708,8 @@ def main() -> int:
     print(f"  Enclosed Area  : {plan.area_m2:.1f} m^2")
     print(f"  Sweep Angle    : {plan.sweep_angle_deg:.1f} deg")
     print(f"  Strip Spacing  : {plan.spacing_m:.2f} m")
+    if args.spacing <= 0:
+        print(f"  Camera HFOV    : {args.hfov:.2f} deg ({hfov_source})")
     print(f"  Strips / WPs   : {plan.strip_count} strips -> {len(plan.waypoints_latlon)} waypoints")
     print(f"  Total Distance : {plan.total_distance_m:.1f} m")
     print("-" * 64)

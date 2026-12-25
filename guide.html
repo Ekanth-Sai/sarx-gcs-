@@ -1209,8 +1209,8 @@ sudo raspi-config nonint do_serial_cons 1</code></pre>
               </tr>
               <tr>
                 <td><code>camera.hfov_deg</code></td>
-                <td><code>94.4</code></td>
-                <td>Wide-angle IMX219 cropped 720p ≈ <code>94.4°</code>; standard Pi Cam v2 ≈ <code>62.2°</code> (<code>camera_calibration.yaml</code> measures <code>62.43°</code>!). Set <code>calibration_file</code> if using calibration.</td>
+                <td><code>62.65</code></td>
+                <td>Standard Pi Cam v2 ≈ <code>62.2°</code>. The vision scripts and the sweep planner use <code>calibration_file</code> first; this value applies when it is not set.</td>
               </tr>
               <tr>
                 <td><code>camera.invert_vertical</code></td>
