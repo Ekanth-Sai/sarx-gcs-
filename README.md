@@ -59,7 +59,8 @@ Open `guide.html` in a browser and follow it. It covers flashing the OS, the vir
 
 - The bridge service expects the repo at `/home/sarx/Desktop/sgc`, with a virtual environment in `.venv` inside it. Edit `pi_scripts/config/pi-cmd-bridge.service` if yours differs.
 - `geotag_vid_detection/setup_pi.sh` creates `~/drone_env` instead of `.venv`.
-- `pi_scripts/config/mavlink-router.conf` lists only port 14552. You also need 14551 and 14553, as described in `guide.html`.
+- Don't copy `pi_scripts/config/mavlink-router.conf` as it is. It lists only port 14552, and it adds an ESP32 UART endpoint that applies only if the radio is wired to the Pi. Use the config generated in `guide.html`.
+- Leave `geotag_vid_detection/nidar_scout.service` and `pi_scripts/config/autonomy.service` disabled. They take the camera and ports that the bridge's scripts need.
 
 ### Ground station
 
@@ -78,7 +79,12 @@ To preview a plan before flying:
 python3 pi_scripts/kml_coverage.py --kml pi_scripts/boundary_cricket_ground.kml --alt 20 --hfov <camera angle> --out sweep.kml
 ```
 
-The line spacing depends on the camera's horizontal field of view. The scripts default to 94.4 degrees, while `scout_config.yaml` and `camera_calibration.yaml` describe a 62.65 degree camera. Pass the value that matches the camera on the drone: too large a value leaves unsearched strips.
+The line spacing depends on the camera's horizontal field of view. `scout_sweep.py` and `kml_coverage.py` default to 94.4 degrees, while `scout_config.yaml` and `camera_calibration.yaml` describe a 62.65 degree camera. Set `--hfov` to match the camera on the drone in both places:
+
+- the preview command above
+- the real sweep: `scout_sweep.py --hfov`, or **Sweep Flags...** in the swarm launcher
+
+A value larger than the camera's can leave unsearched strips.
 
 ## Tests
 
