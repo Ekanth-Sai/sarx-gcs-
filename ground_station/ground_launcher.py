@@ -1020,7 +1020,7 @@ class GroundLauncherApp:
         # Card 2: Mission (saketh*.py)
         mission_card = ttk.LabelFrame(
             ctrl_frame,
-            text="2. Mission (saketh.py / saketh2.py / saketh_detect_land.py / saketh_servo.py / saketh_person_servo.py)",
+            text="2. Mission (saketh.py / saketh_detect_land.py / saketh_servo.py / saketh_person_servo.py)",
         )
         mission_card.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
 
@@ -1121,7 +1121,7 @@ class GroundLauncherApp:
 
         mission_log_frame = ttk.LabelFrame(
             terms_frame,
-            text="Mission Output (saketh.py / saketh2.py / saketh_detect_land.py / saketh_servo.py / saketh_person_servo.py)",
+            text="Mission Output (saketh.py / saketh_detect_land.py / saketh_servo.py / saketh_person_servo.py)",
         )
         mission_log_frame.grid(row=0, column=1, sticky="nsew", padx=(5, 0))
         self.mission_log_text = scrolledtext.ScrolledText(
