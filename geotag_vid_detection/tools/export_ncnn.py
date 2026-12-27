@@ -10,8 +10,8 @@ from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT / "models"
-DEFAULT_WEIGHTS = MODELS_DIR / "yolo11n.pt"
-DEFAULT_NAME = "yolo11n_ncnn_model"
+DEFAULT_WEIGHTS = MODELS_DIR / "visdrone_yolo11n.pt"
+DEFAULT_NAME = "visdrone_yolo11n_ncnn_model"
 
 
 def download_hf_weights(repo_id: str, filename: str, dest_path: Path) -> Path:
