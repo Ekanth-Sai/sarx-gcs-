@@ -8,8 +8,10 @@ The multi-drone ground station, `ground_station/swarm_launcher.py`, uses these b
 
 | Where | Vision script (`geotag_vid_detection/`) | Flight script (`pi_scripts/`) |
 |---|---|---|
-| Scout drone (SysID 1) | `pi_scout_pixhawk_direct.py` (`pi_scout_runner.py` is the ray-casting alternative) | `scout_sweep.py` |
+| Scout drone (SysID 1) | `pi_scout_runner.py` | `scout_sweep.py` |
 | Delivery drones (SysID 2 and 3) | `pi_delivery_vision.py` | `payload_delivery.py` |
+
+Check that the launcher's scout vision dropdown shows `pi_scout_runner.py`. `pi_scout_pixhawk_direct.py` is an earlier alternative.
 
 Each Pi also runs `pi_scripts/pi_cmd_bridge.py` as a service. It starts and stops the scripts above when the ground station asks, and relays logs, KML files, survivor coordinates and target lists.
 
@@ -32,12 +34,9 @@ With a single drone, set every SysID in the launcher to 1, fly the scout sequenc
 | Script | What it does |
 |---|---|
 | `saketh.py` | Flies waypoints and reacts to each detected person |
-| `saketh2.py` | A variant of `saketh.py` |
 | `saketh_detect_land.py` | Lands at the first confirmed person |
 | `saketh_servo.py` | Drops one payload per waypoint, without vision. Also holds the MAVLink and servo code that other scripts import, so don't delete or rename it |
 | `saketh_person_servo.py` | Drops a payload at each detected person |
-
-`ground_station/ground_cli_web.py` is a web and command-line alternative to the launcher.
 
 ## Folders
 
