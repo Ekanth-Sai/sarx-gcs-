@@ -242,7 +242,7 @@ class TestGeotagMerge(unittest.TestCase):
             "detection": {
                 "backend": "auto",
                 "model_path": "models/nonexistent_ncnn_model",
-                "fallback_onnx_path": "models/yolo11n_480.onnx",
+                "fallback_onnx_path": "models/yolo11n_640.onnx",
                 "imgsz": 640,
             }
         })
