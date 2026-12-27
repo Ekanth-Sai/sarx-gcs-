@@ -1544,12 +1544,12 @@ journalctl -u pi-cmd-bridge -n 40 --no-pager</code></pre>
               </tr>
               <tr>
                 <td><code>geotag_vid_detection/pi_scout_pixhawk_direct.py</code></td>
-                <td><span class="badge badge-green">Seq 1 Default</span></td>
+                <td><span class="badge badge-blue">Seq 1 Alternative</span></td>
                 <td>Direct Pixhawk GPS closest-to-center Scout vision (no raycast), 20 m defaults, UDP <code>:14551</code> &amp; <code>:14560</code>.</td>
               </tr>
               <tr>
                 <td><code>geotag_vid_detection/pi_scout_runner.py</code></td>
-                <td><span class="badge badge-blue">Seq 1 Raycast</span></td>
+                <td><span class="badge badge-green">Seq 1 Default</span></td>
                 <td>Full 3D raycasting Scout vision runner (<code>RayCastEngine</code>), UDP <code>:14551</code> &amp; <code>:14560</code>.</td>
               </tr>
               <tr>
@@ -1816,7 +1816,7 @@ PY`,
 source .venv/bin/activate
 
 # Vision CLI sanity checks
-python geotag_vid_detection/pi_scout_pixhawk_direct.py --help | head -n 5
+python geotag_vid_detection/pi_scout_runner.py --help | head -n 5
 python geotag_vid_detection/pi_delivery_vision.py --help | head -n 5
 
 # KML coverage planner smoke test

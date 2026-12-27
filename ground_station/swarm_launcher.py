@@ -4,7 +4,7 @@
 Connects to a single Ground ESP32 (DroneBridge point-to-multipoint) COM port,
 forwards raw MAVLink to Mission Planner over UDP, and routes TUNNEL commands,
 logs, KMLs, survivor coordinates, and target lists by MAVLink System ID:
-  - Scout Drone      (default SysID 1): pi_scout_pixhawk_direct.py (or pi_scout_runner.py) + scout_sweep.py
+  - Scout Drone      (default SysID 1): pi_scout_runner.py (or pi_scout_pixhawk_direct.py) + scout_sweep.py
   - Payload Drone 1  (default SysID 2): pi_delivery_vision.py + payload_delivery.py
   - Payload Drone 2  (default SysID 3): pi_delivery_vision.py + payload_delivery.py
 
@@ -586,7 +586,7 @@ class SwarmLauncherApp:
         self._scanning_cams = False
 
         # Flags for Scout & Payload
-        self._scout_vision_script: str = "pi_scout_pixhawk_direct.py"
+        self._scout_vision_script: str = rc.DEFAULT_SCOUT_SCRIPT
         self._scout_vision_flags_by_script: Dict[str, Dict[str, Any]] = {
             "pi_scout_pixhawk_direct.py": {
                 flag: val for flag, _k, en, val, _h in rc.SCOUT_DIRECT_FLAG_SPEC if en and val != ""
